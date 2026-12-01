@@ -194,9 +194,10 @@ const getGananciaMensual = (s: { monto: number; costo_base?: number; ciclo_factu
 
 const isDue = (dateString: string) => {
   if (!dateString) return false;
-  const hoy = new Date();
-  hoy.setHours(23, 59, 59, 999);
-  return parseLocalDate(dateString) <= hoy;
+  const mananaFin = new Date();
+  mananaFin.setDate(mananaFin.getDate() + 1);
+  mananaFin.setHours(23, 59, 59, 999);
+  return parseLocalDate(dateString) <= mananaFin;
 };
 
 const isDueToday = (dateString: string) => {
@@ -207,6 +208,18 @@ const isDueToday = (dateString: string) => {
     d.getFullYear() === hoy.getFullYear() &&
     d.getMonth() === hoy.getMonth() &&
     d.getDate() === hoy.getDate()
+  );
+};
+
+const isDueTomorrow = (dateString: string) => {
+  if (!dateString) return false;
+  const d = parseLocalDate(dateString);
+  const manana = new Date();
+  manana.setDate(manana.getDate() + 1);
+  return (
+    d.getFullYear() === manana.getFullYear() &&
+    d.getMonth() === manana.getMonth() &&
+    d.getDate() === manana.getDate()
   );
 };
 
@@ -295,6 +308,13 @@ export default function SuscripcionesManager() {
   const [editId, setEditId] = useState<string | null>(null);
   const [suscripcionParaEliminar, setSuscripcionParaEliminar] = useState<Suscripcion | null>(null);
   const [eliminandoSub, setEliminandoSub] = useState(false);
+  const [renovacionExitosa, setRenovacionExitosa] = useState<{
+    cliente: string;
+    servicio: string;
+    monto: number;
+    proximoPago: string;
+    referencia: string;
+  } | null>(null);
 
   // Formulario Suscripción
   const [selectedCliente, setSelectedCliente] = useState<any>(null);
@@ -452,14 +472,15 @@ export default function SuscripcionesManager() {
     let porCobrarCount = 0;
     let porCobrarMonto = 0;
 
-    const hoy = new Date();
-    hoy.setHours(23, 59, 59, 999);
+    const mananaFin = new Date();
+    mananaFin.setDate(mananaFin.getDate() + 1);
+    mananaFin.setHours(23, 59, 59, 999);
 
     suscripciones.forEach((s) => {
       if (s.estado !== "Activo") return;
 
       const esCobroReal = Number(s.monto || 0) > 0;
-      const overdue = esCobroReal && parseLocalDate(s.proximo_pago) <= hoy;
+      const overdue = esCobroReal && parseLocalDate(s.proximo_pago) <= mananaFin;
 
       if (filtroSocio === "todos") {
         const sMrr = getMrrMensual(s);
@@ -793,8 +814,9 @@ export default function SuscripcionesManager() {
     const hoyInicio = new Date();
     hoyInicio.setHours(0, 0, 0, 0);
 
-    const hoyFin = new Date();
-    hoyFin.setHours(23, 59, 59, 999);
+    const mananaFin = new Date(hoyInicio);
+    mananaFin.setDate(hoyInicio.getDate() + 1);
+    mananaFin.setHours(23, 59, 59, 999);
 
     const en7Dias = new Date(hoyInicio);
     en7Dias.setDate(hoyInicio.getDate() + 7);
@@ -817,7 +839,7 @@ export default function SuscripcionesManager() {
       }
 
       const f = parseLocalDate(s.proximo_pago);
-      if (f <= hoyFin) {
+      if (f <= mananaFin) {
         vencidas.push(s);
       } else if (f <= en7Dias) {
         proximos7Dias.push(s);
@@ -1192,7 +1214,14 @@ export default function SuscripcionesManager() {
         abrirDetalle({ ...selected, proximo_pago: renovarData.proximo_pago });
       }
 
-      alert("Suscripción renovada exitosamente y pago registrado.");
+      const subRenovada = suscripciones.find((s) => s.id === renovarData.suscripcion_id);
+      setRenovacionExitosa({
+        cliente: subRenovada?.clientes?.empresa || subRenovada?.clientes?.contacto || "Cliente TecnoSmart",
+        servicio: subRenovada?.servicios_recurrentes?.nombre || "Suscripción",
+        monto: Number(renovarData.monto || 0),
+        proximoPago: renovarData.proximo_pago,
+        referencia: renovarData.referencia.trim(),
+      });
     } catch (e: any) {
       console.error(e);
       alert("Error al renovar: " + e.message);
@@ -2532,7 +2561,7 @@ export default function SuscripcionesManager() {
               <div className="flex items-center gap-2">
                 <span className="w-3 h-3 rounded-full bg-[var(--ts-red)] animate-pulse" />
                 <h3 className="text-xs font-black uppercase tracking-wider text-[var(--ts-red)]">
-                  🔴 Pagos de Hoy y Vencidos ({cobranzasCategorizadas.vencidas.length})
+                  🔴 Cobros Urgentes: Mañana, Hoy y Vencidos ({cobranzasCategorizadas.vencidas.length})
                 </h3>
               </div>
               <span className="text-xs font-bold text-[var(--ts-red)]">
@@ -2570,6 +2599,11 @@ export default function SuscripcionesManager() {
                             <span className="px-2 py-0.5 bg-red-500/20 text-red-400 font-black rounded-md text-[10px] inline-flex items-center gap-1 border border-red-500/40">
                               <AlertCircle className="w-3 h-3" />
                               Vence HOY ({formatFecha(s.proximo_pago)})
+                            </span>
+                          ) : isDueTomorrow(s.proximo_pago) ? (
+                            <span className="px-2 py-0.5 bg-red-500/15 text-orange-400 font-black rounded-md text-[10px] inline-flex items-center gap-1 border border-red-500/35">
+                              <Clock className="w-3 h-3 text-red-400" />
+                              Vence MAÑANA ({formatFecha(s.proximo_pago)})
                             </span>
                           ) : (
                             <span className="px-2 py-0.5 bg-red-500/10 text-red-500 font-bold rounded-md text-[10px] inline-flex items-center gap-1 border border-red-500/20">
@@ -4328,6 +4362,93 @@ export default function SuscripcionesManager() {
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>{eliminandoSub ? "Eliminando..." : "Sí, Eliminar Definitivamente"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── MODAL ANIMADO DE ÉXITO DE RENOVACIÓN (BRAND TECNOSMART) ── */}
+      {renovacionExitosa && (
+        <div
+          className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
+          onClick={() => setRenovacionExitosa(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative bg-[var(--ts-surface)] border border-[#c9242b]/40 rounded-3xl max-w-md w-full overflow-hidden shadow-[0_0_60px_-15px_rgba(201,36,43,0.45)] animate-in zoom-in-95 duration-300"
+          >
+            {/* Franja superior corporativa animada */}
+            <div className="h-1.5 w-full bg-gradient-to-r from-[#c9242b] via-red-400 to-[#c9242b]" />
+
+            <div className="p-7 text-center space-y-5 relative">
+              {/* Glow ambiental detrás del icono */}
+              <div className="absolute top-6 left-1/2 -translate-x-1/2 w-28 h-28 bg-[#c9242b]/20 rounded-full blur-2xl pointer-events-none" />
+
+              {/* Icono principal con halo animado */}
+              <div className="relative mx-auto w-20 h-20 flex items-center justify-center">
+                <span className="absolute inset-0 rounded-full bg-emerald-500/20 animate-ping" />
+                <span className="absolute inset-1 rounded-full bg-[#c9242b]/15 animate-pulse" />
+                <div className="relative w-16 h-16 rounded-2xl bg-gradient-to-br from-[#c9242b] to-[#991b1b] flex items-center justify-center shadow-xl shadow-[#c9242b]/40 border border-white/15">
+                  <CheckCircle className="w-8 h-8 text-white animate-bounce" style={{ animationIterationCount: 2, animationDuration: "0.7s" }} />
+                </div>
+              </div>
+
+              {/* Encabezado Brand */}
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#c9242b]/15 border border-[#c9242b]/30 text-[10px] font-black uppercase tracking-widest text-[#ff6b72] mb-1">
+                  <Sparkles className="w-3 h-3" />
+                  TecnoSmart ERP · Cobranza Exitosa
+                </div>
+                <h3 className="text-xl font-black text-[var(--ts-text-primary)] tracking-tight">
+                  ¡Suscripción Renovada!
+                </h3>
+                <p className="text-xs text-[var(--ts-text-muted)]">
+                  El pago fue registrado y la fecha de corte se actualizó automáticamente.
+                </p>
+              </div>
+
+              {/* Tarjeta resumen del pago */}
+              <div className="bg-[var(--ts-surface-2)] border border-[var(--ts-border)] rounded-2xl p-4 text-left space-y-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--ts-border)]">
+                  <span className="text-[var(--ts-text-muted)] font-semibold">Cliente</span>
+                  <span className="font-bold text-[var(--ts-text-primary)] text-right truncate max-w-[220px]">
+                    {renovacionExitosa.cliente}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--ts-text-muted)] font-semibold">Servicio</span>
+                  <span className="font-bold text-[var(--ts-text-primary)] text-right truncate max-w-[220px]">
+                    {renovacionExitosa.servicio}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--ts-text-muted)] font-semibold">Monto Registrado</span>
+                  <span className="font-black text-emerald-400 text-sm">
+                    {formatUSD(renovacionExitosa.monto)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--ts-text-muted)] font-semibold">Referencia</span>
+                  <span className="font-mono font-bold text-[var(--ts-text-primary)] bg-[var(--ts-surface)] px-2 py-0.5 rounded border border-[var(--ts-border)]">
+                    {renovacionExitosa.referencia}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--ts-border)]">
+                  <span className="text-[var(--ts-text-muted)] font-semibold">Próximo Pago</span>
+                  <span className="font-black text-[#ff6b72] inline-flex items-center gap-1">
+                    <Calendar className="w-3.5 h-3.5" />
+                    {formatFecha(renovacionExitosa.proximoPago)}
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setRenovacionExitosa(null)}
+                className="w-full py-3 rounded-xl bg-gradient-to-r from-[#c9242b] to-[#a81c22] hover:from-[#d92b33] hover:to-[#b82027] text-white text-xs font-black uppercase tracking-wider shadow-lg shadow-[#c9242b]/30 transition-all active:scale-[0.98]"
+              >
+                ¡Excelente, Continuar!
               </button>
             </div>
           </div>
