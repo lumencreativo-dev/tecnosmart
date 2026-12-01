@@ -30,9 +30,33 @@ export function tempId(): string {
   return crypto.randomUUID();
 }
 
-/** Fecha formateada para cotizaciones */
+/**
+ * Parsea una fecha evitando el desfase de zona horaria UTC cuando llega como "YYYY-MM-DD".
+ */
+export function parseLocalDate(date?: Date | string | null): Date {
+  if (!date) return new Date();
+  if (date instanceof Date) return new Date(date.getTime());
+  if (typeof date === "string") {
+    const match = date.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (match) {
+      return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 0, 0, 0, 0);
+    }
+    return new Date(date);
+  }
+  return new Date();
+}
+
+/** Retorna la fecha actual local en formato YYYY-MM-DD sin desfase UTC */
+export function toLocalDateISO(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+/** Fecha formateada para cotizaciones y suscripciones */
 export function formatFecha(date?: Date | string | null): string {
-  const d = date ? (typeof date === "string" ? new Date(date) : date) : new Date();
+  const d = parseLocalDate(date);
   return d.toLocaleDateString("es-VE", {
     day: "2-digit",
     month: "long",

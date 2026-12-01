@@ -3,7 +3,7 @@
 import { useState, useEffect, useMemo } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase/client";
-import { formatUSD, formatFecha } from "@/lib/utils";
+import { formatUSD, formatFecha, parseLocalDate, toLocalDateISO } from "@/lib/utils";
 import { useUsuario } from "@/hooks/useUsuario";
 import ClientePicker from "./ClientePicker";
 import {
@@ -196,7 +196,18 @@ const isDue = (dateString: string) => {
   if (!dateString) return false;
   const hoy = new Date();
   hoy.setHours(23, 59, 59, 999);
-  return new Date(dateString) <= hoy;
+  return parseLocalDate(dateString) <= hoy;
+};
+
+const isDueToday = (dateString: string) => {
+  if (!dateString) return false;
+  const d = parseLocalDate(dateString);
+  const hoy = new Date();
+  return (
+    d.getFullYear() === hoy.getFullYear() &&
+    d.getMonth() === hoy.getMonth() &&
+    d.getDate() === hoy.getDate()
+  );
 };
 
 const isAcompanamiento = (s: { monto?: number }) => {
@@ -448,7 +459,7 @@ export default function SuscripcionesManager() {
       if (s.estado !== "Activo") return;
 
       const esCobroReal = Number(s.monto || 0) > 0;
-      const overdue = esCobroReal && new Date(s.proximo_pago) <= hoy;
+      const overdue = esCobroReal && parseLocalDate(s.proximo_pago) <= hoy;
 
       if (filtroSocio === "todos") {
         const sMrr = getMrrMensual(s);
@@ -779,14 +790,17 @@ export default function SuscripcionesManager() {
 
   // Secciones para la pestaña de Cobranzas (Excluye acompañamiento con monto 0 de deudas)
   const cobranzasCategorizadas = useMemo(() => {
-    const hoy = new Date();
-    hoy.setHours(0, 0, 0, 0);
+    const hoyInicio = new Date();
+    hoyInicio.setHours(0, 0, 0, 0);
 
-    const en7Dias = new Date();
-    en7Dias.setDate(hoy.getDate() + 7);
+    const hoyFin = new Date();
+    hoyFin.setHours(23, 59, 59, 999);
+
+    const en7Dias = new Date(hoyInicio);
+    en7Dias.setDate(hoyInicio.getDate() + 7);
     en7Dias.setHours(23, 59, 59, 999);
 
-    const finMes = new Date(hoy.getFullYear(), hoy.getMonth() + 1, 0, 23, 59, 59, 999);
+    const finMes = new Date(hoyInicio.getFullYear(), hoyInicio.getMonth() + 1, 0, 23, 59, 59, 999);
 
     const vencidas: Suscripcion[] = [];
     const proximos7Dias: Suscripcion[] = [];
@@ -802,8 +816,8 @@ export default function SuscripcionesManager() {
         return;
       }
 
-      const f = new Date(s.proximo_pago);
-      if (f < hoy) {
+      const f = parseLocalDate(s.proximo_pago);
+      if (f <= hoyFin) {
         vencidas.push(s);
       } else if (f <= en7Dias) {
         proximos7Dias.push(s);
@@ -1115,8 +1129,8 @@ export default function SuscripcionesManager() {
   // RENOVAR Y REGISTRAR PAGO
   // ─────────────────────────────────────────────────────────────
   const openRenovarModal = (s: Suscripcion) => {
-    const actual = new Date(s.proximo_pago);
-    let nextDate = new Date(s.proximo_pago);
+    const actual = parseLocalDate(s.proximo_pago);
+    const nextDate = parseLocalDate(s.proximo_pago);
     switch (s.ciclo_facturacion) {
       case "Mensual":
         nextDate.setMonth(actual.getMonth() + 1);
@@ -1139,8 +1153,8 @@ export default function SuscripcionesManager() {
 
     setRenovarData({
       suscripcion_id: s.id,
-      proximo_pago: nextDate.toISOString().split("T")[0],
-      fecha_pago: new Date().toISOString().split("T")[0],
+      proximo_pago: toLocalDateISO(nextDate),
+      fecha_pago: toLocalDateISO(),
       referencia: "",
       notas: "",
       monto: s.monto,
@@ -2518,7 +2532,7 @@ export default function SuscripcionesManager() {
               <div className="flex items-center gap-2">
                 <span className="w-3 h-3 rounded-full bg-[var(--ts-red)] animate-pulse" />
                 <h3 className="text-xs font-black uppercase tracking-wider text-[var(--ts-red)]">
-                  🔴 Pagos Vencidos ({cobranzasCategorizadas.vencidas.length})
+                  🔴 Pagos de Hoy y Vencidos ({cobranzasCategorizadas.vencidas.length})
                 </h3>
               </div>
               <span className="text-xs font-bold text-[var(--ts-red)]">
@@ -2552,10 +2566,17 @@ export default function SuscripcionesManager() {
                         className="hover:bg-[var(--ts-surface-2)]/60 cursor-pointer transition-colors"
                       >
                         <td className="px-5 py-3.5">
-                          <span className="px-2 py-0.5 bg-red-500/10 text-red-500 font-bold rounded-md text-[10px] inline-flex items-center gap-1 border border-red-500/20">
-                            <AlertCircle className="w-3 h-3" />
-                            Venció el {formatFecha(s.proximo_pago)}
-                          </span>
+                          {isDueToday(s.proximo_pago) ? (
+                            <span className="px-2 py-0.5 bg-red-500/20 text-red-400 font-black rounded-md text-[10px] inline-flex items-center gap-1 border border-red-500/40">
+                              <AlertCircle className="w-3 h-3" />
+                              Vence HOY ({formatFecha(s.proximo_pago)})
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 bg-red-500/10 text-red-500 font-bold rounded-md text-[10px] inline-flex items-center gap-1 border border-red-500/20">
+                              <AlertCircle className="w-3 h-3" />
+                              Venció el {formatFecha(s.proximo_pago)}
+                            </span>
+                          )}
                         </td>
                         <td className="px-5 py-3.5 font-bold text-[var(--ts-text-primary)]">
                           {s.clientes?.empresa || s.clientes?.contacto}
