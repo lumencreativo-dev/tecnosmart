@@ -61,7 +61,9 @@ import {
 } from "lucide-react";
 import StarlinkFleetView from "./starlink/StarlinkFleetView";
 import StarlinkOnboardingModal from "./starlink/StarlinkOnboardingModal";
+import StarlinkCockpitActivacionModal from "./starlink/StarlinkCockpitActivacionModal";
 import { exportarStarlinkFichaPDF } from "@/components/pdf/StarlinkFichaPDF";
+import { calcularTotalSetup } from "@/lib/starlinkSetupConfig";
 import {
   isStarlinkSubscription,
   extractStarlinkData,
@@ -282,6 +284,7 @@ export default function SuscripcionesManager() {
   }, [searchParams]);
   const [showStarlinkModal, setShowStarlinkModal] = useState(false);
   const [starlinkEditSub, setStarlinkEditSub] = useState<Suscripcion | null>(null);
+  const [cockpitSubEditar, setCockpitSubEditar] = useState<Suscripcion | null>(null);
   const [filtroSocio, setFiltroSocio] = useState<string>("todos");
   const [filtroServicio, setFiltroServicio] = useState<string>("todos");
   const [filtroModalidad, setFiltroModalidad] = useState<"todas" | "gestionada" | "acompanamiento">("todas");
@@ -3113,16 +3116,87 @@ export default function SuscripcionesManager() {
                       </p>
                     </div>
                   </div>
-                  <button
-                    onClick={() => descargarFichaPDF(selected)}
-                    className="px-3.5 py-2 bg-[var(--ts-red)] hover:bg-red-700 text-white font-bold text-xs rounded-xl shadow-md flex items-center gap-1.5 transition-all shrink-0"
-                    title="Descargar Ficha PDF para el Cliente"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Ficha PDF</span>
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={() => setCockpitSubEditar(selected)}
+                      className="px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md flex items-center gap-1.5 transition-all"
+                      title="Abrir Cockpit completo (Fotos de Cédula, Setup, Metraje UTP y Facturación)"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Cockpit / Fotos</span>
+                    </button>
+                    <button
+                      onClick={() => descargarFichaPDF(selected)}
+                      className="px-3 py-2 bg-[var(--ts-red)] hover:bg-red-700 text-white font-bold text-xs rounded-xl shadow-md flex items-center gap-1.5 transition-all"
+                      title="Descargar Ficha PDF para el Cliente"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Ficha PDF</span>
+                    </button>
+                  </div>
                 </div>
               )}
+
+              {/* Resumen Rápido de Expediente Starlink (Setup + Cédula) */}
+              {isStarlinkSubscription(selected) && (() => {
+                const sMeta = extractStarlinkData(selected);
+                const sSetup = sMeta.setup_info;
+                const sTotal = calcularTotalSetup(sSetup);
+                const tieneFotos = Boolean(sMeta.cedula_frontal_url || sMeta.cedula_trasera_url);
+                if (!sSetup && !tieneFotos && !sMeta.ubicacion_detalles) return null;
+                return (
+                  <div className="bg-[var(--ts-surface-2)] border border-[var(--ts-border)] rounded-2xl p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-cyan-400">
+                        Expediente Starlink (Setup & Documentos)
+                      </span>
+                      {sTotal > 0 && (
+                        <span className="text-[11px] font-black text-cyan-400 font-mono">
+                          Setup: {formatUSD(sTotal)}
+                        </span>
+                      )}
+                    </div>
+
+                    {sSetup && (
+                      <div className="flex flex-wrap gap-1.5 text-[10px]">
+                        {sSetup.incluir_instalacion && (
+                          <span className="px-2 py-0.5 rounded-md bg-[var(--ts-surface)] border border-[var(--ts-border)] font-semibold">
+                            Instalación Física
+                          </span>
+                        )}
+                        {sSetup.incluir_activacion && (
+                          <span className="px-2 py-0.5 rounded-md bg-[var(--ts-surface)] border border-[var(--ts-border)] font-semibold">
+                            Activación Cuenta
+                          </span>
+                        )}
+                        {sSetup.requiere_equipos_red && Number(sSetup.cantidad_equipos_red || 0) > 0 && (
+                          <span className="px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-400 border border-amber-500/20 font-bold">
+                            {sSetup.cantidad_equipos_red} Repetidor(es)/Router(s)
+                          </span>
+                        )}
+                        {sSetup.requiere_cableado_utp && (
+                          <span className="px-2 py-0.5 rounded-md bg-purple-500/10 text-purple-400 border border-purple-500/20 font-bold">
+                            UTP: {sSetup.metros_utp || 0} mts
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between text-[11px] pt-1 border-t border-[var(--ts-border)]">
+                      <span className="text-[var(--ts-text-muted)]">
+                        {tieneFotos ? "✓ Fotos de Cédula guardadas en expediente" : "Sin fotos de cédula adjuntas"}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setCockpitSubEditar(selected)}
+                        className="text-blue-400 hover:underline font-bold"
+                      >
+                        Abrir en Cockpit →
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* A. Info del Cliente */}
               <div>
@@ -4454,6 +4528,31 @@ export default function SuscripcionesManager() {
           </div>
         </div>
       )}
+
+      {/* ── MODAL COCKPIT EXPEDIENTE DESDE DRAWER ── */}
+      <StarlinkCockpitActivacionModal
+        isOpen={Boolean(cockpitSubEditar)}
+        solicitud={null}
+        suscripcionEditar={cockpitSubEditar}
+        onClose={() => setCockpitSubEditar(null)}
+        onActivated={async () => {
+          await fetchData();
+          if (selected && cockpitSubEditar && selected.id === cockpitSubEditar.id) {
+            const { data: updated } = await supabase
+              .from("suscripciones")
+              .select(`
+                *,
+                clientes(id, empresa, contacto, telefono, email, rif_cedula, direccion),
+                servicios_recurrentes(id, nombre, mensaje_whatsapp, precio_sugerido)
+              `)
+              .eq("id", selected.id)
+              .single();
+            if (updated) setSelected(updated);
+          }
+          setCockpitSubEditar(null);
+        }}
+        servicios={servicios}
+      />
 
     </div>
   );

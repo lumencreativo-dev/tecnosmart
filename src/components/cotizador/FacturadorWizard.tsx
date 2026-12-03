@@ -221,6 +221,7 @@ export default function FacturadorWizard() {
       const cTelf = searchParams.get("cliente_telefono");
       const sNombre = searchParams.get("servicio");
       const sMonto = searchParams.get("monto");
+      const sLineas = searchParams.get("lineas");
 
       if (cId) {
         setClienteDirecto({
@@ -231,6 +232,30 @@ export default function FacturadorWizard() {
           telefono: cTelf || "",
           tipo: "cliente_normal"
         });
+      }
+
+      if (sLineas && lineasDirectas.length === 0) {
+        try {
+          const parsed = JSON.parse(sLineas);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setLineasDirectas(
+              parsed.map((l: any, idx: number) => {
+                const cant = Number(l.cantidad || 1);
+                const pu = Number(l.precio_unitario || 0);
+                return {
+                  id: `setup-${Date.now()}-${idx}`,
+                  producto_id: "",
+                  codigo_sku: "SVC",
+                  descripcion: String(l.descripcion || l.concepto || "Servicio Starlink"),
+                  cantidad: cant,
+                  precio_unitario: pu,
+                  subtotal: Math.round(cant * pu * 100) / 100,
+                };
+              })
+            );
+            return;
+          }
+        } catch {}
       }
 
       if (sNombre && sMonto && lineasDirectas.length === 0) {

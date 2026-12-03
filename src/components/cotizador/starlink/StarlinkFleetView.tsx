@@ -39,7 +39,10 @@ import {
   Ban,
   Trash2,
   Cloud,
+  RotateCcw,
+  Wrench,
 } from "lucide-react";
+import { supabase } from "@/lib/supabase/client";
 import { formatUSD, formatFecha } from "@/lib/utils";
 import {
   extractStarlinkData,
@@ -48,8 +51,9 @@ import {
   SolicitudStarlink,
 } from "@/lib/types";
 import { exportarStarlinkFichaPDF } from "@/components/pdf/StarlinkFichaPDF";
-import { obtenerSolicitudesStarlink } from "@/lib/starlinkSolicitudes";
+import { obtenerSolicitudesStarlink, actualizarEstadoSolicitud } from "@/lib/starlinkSolicitudes";
 import { obtenerPoolAlias } from "@/lib/starlinkEmailPool";
+import { calcularTotalSetup } from "@/lib/starlinkSetupConfig";
 import StarlinkSolicitudAsistidaModal from "./StarlinkSolicitudAsistidaModal";
 import StarlinkCockpitActivacionModal from "./StarlinkCockpitActivacionModal";
 import StarlinkEmailPoolModal from "./StarlinkEmailPoolModal";
@@ -95,6 +99,9 @@ export default function StarlinkFleetView({
   const [showPoolModal, setShowPoolModal] = useState(false);
   const [poolDisponiblesCount, setPoolDisponiblesCount] = useState<number>(0);
   const [solicitudCockpit, setSolicitudCockpit] = useState<SolicitudStarlink | null>(null);
+  const [suscripcionCockpit, setSuscripcionCockpit] = useState<Suscripcion | null>(null);
+  const [filtroSolicitudes, setFiltroSolicitudes] = useState<"pendientes" | "activadas">("pendientes");
+  const [revirtiendoId, setRevirtiendoId] = useState<string | null>(null);
 
   // Cargar solicitudes de onboarding
   const fetchSolicitudes = async () => {
@@ -126,6 +133,64 @@ export default function StarlinkFleetView({
   const solicitudesPendientes = useMemo(() => {
     return solicitudes.filter((s) => s.estado === "pendiente" || s.estado === "en_proceso");
   }, [solicitudes]);
+
+  const solicitudesActivadas = useMemo(() => {
+    return solicitudes.filter((s) => s.estado === "activada");
+  }, [solicitudes]);
+
+  const solicitudesVisibles = filtroSolicitudes === "pendientes" ? solicitudesPendientes : solicitudesActivadas;
+
+  const findSuscripcionDeSolicitud = (sol: SolicitudStarlink): Suscripcion | undefined => {
+    return starlinkSubs.find((sub) => {
+      const meta = extractStarlinkData(sub);
+      if (sol.id && meta.solicitud_origen_id === sol.id) return true;
+      if (sol.kit_serial && (meta.kit_serial === sol.kit_serial || sub.equipo_serial === sol.kit_serial)) {
+        return true;
+      }
+      if (sol.cedula_rif && sub.clientes?.rif_cedula === sol.cedula_rif) return true;
+      return false;
+    });
+  };
+
+  const handleRevertirActivacion = async (sol: SolicitudStarlink) => {
+    if (!sol.id) return;
+    const subAsociada = findSuscripcionDeSolicitud(sol);
+
+    if (subAsociada) {
+      const { count } = await supabase
+        .from("suscripciones_pagos")
+        .select("id", { count: "exact", head: true })
+        .eq("suscripcion_id", subAsociada.id);
+
+      if (count && count > 0) {
+        alert(
+          `No se puede revertir "${sol.nombre_completo}" porque la suscripción ya tiene ${count} pago(s) registrado(s). Si deseas darla de baja, suspéndela o cancélala desde la Flota.`
+        );
+        return;
+      }
+    }
+
+    const ok = confirm(
+      `¿Revertir la activación de "${sol.nombre_completo}"?\n\nLa solicitud volverá a "Pendientes" y ${
+        subAsociada ? "se eliminará el borrador de suscripción sin pagos." : "podrás volver a activarla desde el Cockpit."
+      }`
+    );
+    if (!ok) return;
+
+    setRevirtiendoId(sol.id);
+    try {
+      if (subAsociada) {
+        await supabase.from("suscripciones").delete().eq("id", subAsociada.id);
+      }
+      await actualizarEstadoSolicitud(sol.id, "pendiente");
+      await fetchSolicitudes();
+      if (onRefresh) onRefresh();
+    } catch (err: any) {
+      alert("Error al revertir activación: " + (err.message || "Error inesperado"));
+    } finally {
+      setRevirtiendoId(null);
+    }
+  };
 
   // Filtrar solo las suscripciones que corresponden a Starlink
   const starlinkSubs = useMemo(() => {
@@ -387,34 +452,73 @@ export default function StarlinkFleetView({
         </div>
       </div>
 
-      {/* ── 2. VISTA A: BANDEJA DE SOLICITUDES POR ACTIVAR ── */}
+      {/* ── 2. VISTA A: BANDEJA DE SOLICITUDES POR ACTIVAR / HISTORIAL ── */}
       {subTab === "solicitudes" ? (
         <div className="space-y-4">
-          <div className="flex items-center justify-between bg-[var(--ts-surface)] border border-[var(--ts-border)] p-4 rounded-2xl">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[var(--ts-surface)] border border-[var(--ts-border)] p-4 rounded-2xl">
             <div>
               <h3 className="text-sm font-black text-[var(--ts-text-primary)] flex items-center gap-2">
                 <Inbox className="w-4 h-4 text-blue-400" />
-                <span>Bandeja de Solicitudes Pendientes ({solicitudesPendientes.length})</span>
+                <span>
+                  {filtroSolicitudes === "pendientes"
+                    ? `Bandeja de Solicitudes Pendientes (${solicitudesPendientes.length})`
+                    : `Historial de Solicitudes Activadas (${solicitudesActivadas.length})`}
+                </span>
               </h3>
               <p className="text-xs text-[var(--ts-text-muted)] mt-0.5">
-                Clientes que completaron el formulario web o cuyas solicitudes fueron cargadas por empleados
+                {filtroSolicitudes === "pendientes"
+                  ? "Clientes que completaron el formulario web o cuyas solicitudes fueron cargadas por empleados"
+                  : "Accede al expediente completo, fotos de cédula, metraje UTP o revierte una activación por error"}
               </p>
             </div>
 
-            <button
-              onClick={fetchSolicitudes}
-              className="text-xs text-[var(--ts-text-muted)] hover:text-[var(--ts-text-primary)] underline"
-            >
-              Refrescar lista
-            </button>
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex bg-[var(--ts-surface-2)] border border-[var(--ts-border)] rounded-xl p-1">
+                <button
+                  type="button"
+                  onClick={() => setFiltroSolicitudes("pendientes")}
+                  className={`px-3 py-1 text-[11px] font-bold rounded-lg transition-all ${
+                    filtroSolicitudes === "pendientes"
+                      ? "bg-[var(--ts-surface)] text-[var(--ts-text-primary)] shadow-sm"
+                      : "text-[var(--ts-text-muted)] hover:text-[var(--ts-text-primary)]"
+                  }`}
+                >
+                  Pendientes ({solicitudesPendientes.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFiltroSolicitudes("activadas")}
+                  className={`px-3 py-1 text-[11px] font-bold rounded-lg transition-all ${
+                    filtroSolicitudes === "activadas"
+                      ? "bg-emerald-500/15 text-emerald-400 shadow-sm"
+                      : "text-[var(--ts-text-muted)] hover:text-[var(--ts-text-primary)]"
+                  }`}
+                >
+                  Activadas ({solicitudesActivadas.length})
+                </button>
+              </div>
+
+              <button
+                onClick={fetchSolicitudes}
+                className="text-xs text-[var(--ts-text-muted)] hover:text-[var(--ts-text-primary)] underline px-2"
+              >
+                Refrescar
+              </button>
+            </div>
           </div>
 
-          {solicitudesPendientes.length === 0 ? (
+          {solicitudesVisibles.length === 0 ? (
             <div className="bg-[var(--ts-surface)] border border-[var(--ts-border)] rounded-2xl p-12 text-center space-y-3">
               <CheckCircle2 className="w-12 h-12 text-emerald-400 mx-auto stroke-1" />
-              <h4 className="text-base font-bold text-[var(--ts-text-primary)]">¡Todo al día! No hay solicitudes pendientes</h4>
+              <h4 className="text-base font-bold text-[var(--ts-text-primary)]">
+                {filtroSolicitudes === "pendientes"
+                  ? "¡Todo al día! No hay solicitudes pendientes"
+                  : "Aún no hay solicitudes activadas en el historial"}
+              </h4>
               <p className="text-xs text-[var(--ts-text-muted)] max-w-md mx-auto">
-                Todas las antenas han sido activadas. Puedes compartir el enlace de onboarding a nuevos clientes o cargar una solicitud asistida.
+                {filtroSolicitudes === "pendientes"
+                  ? "Todas las antenas han sido activadas. Puedes compartir el enlace de onboarding a nuevos clientes o cargar una solicitud asistida."
+                  : "Cuando actives solicitudes desde el Cockpit, aparecerán aquí para consultar sus fotos, setup o revertir si hubo un error."}
               </p>
               <div className="pt-2 flex justify-center gap-3">
                 <button
@@ -428,7 +532,12 @@ export default function StarlinkFleetView({
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {solicitudesPendientes.map((sol) => (
+              {solicitudesVisibles.map((sol) => {
+                const subAsociada = filtroSolicitudes === "activadas" ? findSuscripcionDeSolicitud(sol) : undefined;
+                const setupMeta = subAsociada ? extractStarlinkData(subAsociada).setup_info : sol.setup_info;
+                const setupTotal = calcularTotalSetup(setupMeta);
+
+                return (
                 <div
                   key={sol.id}
                   className="bg-[var(--ts-surface)] border border-[var(--ts-border)] hover:border-blue-500/40 rounded-2xl p-4 flex flex-col justify-between space-y-3 shadow-sm"
@@ -498,27 +607,86 @@ export default function StarlinkFleetView({
                       </div>
                     </div>
 
-                    {/* Plan Solicitado */}
-                    <div className="flex items-center justify-between text-xs pt-1">
-                      <span className="text-[var(--ts-text-muted)]">Plan Solicitado:</span>
-                      <span className="font-bold text-[var(--ts-text-primary)] bg-[var(--ts-surface-2)] px-2 py-0.5 rounded-lg border border-[var(--ts-border)]">
-                        {sol.plan_deseado}
-                      </span>
+                    {/* Plan Solicitado & Alcance Setup */}
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-[var(--ts-text-muted)]">Plan Solicitado:</span>
+                        <span className="font-bold text-[var(--ts-text-primary)] bg-[var(--ts-surface-2)] px-2 py-0.5 rounded-lg border border-[var(--ts-border)]">
+                          {sol.plan_deseado}
+                        </span>
+                      </div>
+
+                      {setupMeta && (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 flex items-center gap-1">
+                            <Wrench className="w-2.5 h-2.5" />
+                            {setupMeta.incluir_instalacion ? "Instalación + Act." : "Solo Activación"}
+                          </span>
+                          {setupMeta.requiere_equipos_red && (
+                            <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                              📡 {setupMeta.cantidad_equipos_red || 1} Equipo(s) Red
+                            </span>
+                          )}
+                          {setupMeta.requiere_cableado_utp && (
+                            <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-purple-500/10 text-purple-400 border border-purple-500/20">
+                              🔌 UTP {setupMeta.metros_utp ? `${setupMeta.metros_utp}m` : "por definir"}
+                            </span>
+                          )}
+                          {setupTotal > 0 && (
+                            <span className="text-[9px] font-black px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                              Setup: {formatUSD(setupTotal)}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
 
-                  {/* Botón Cockpit */}
-                  <div className="pt-2">
-                    <button
-                      onClick={() => setSolicitudCockpit(sol)}
-                      className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow transition-all flex items-center justify-center gap-2"
-                    >
-                      <Satellite className="w-4 h-4" />
-                      <span>⚡ Abrir Cockpit de Activación</span>
-                    </button>
+                  {/* Botones Cockpit / Historial */}
+                  <div className="pt-2 space-y-2">
+                    {filtroSolicitudes === "pendientes" ? (
+                      <button
+                        onClick={() => {
+                          setSuscripcionCockpit(null);
+                          setSolicitudCockpit(sol);
+                        }}
+                        className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow transition-all flex items-center justify-center gap-2"
+                      >
+                        <Satellite className="w-4 h-4" />
+                        <span>⚡ Abrir Cockpit de Activación</span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => {
+                            if (subAsociada) {
+                              setSolicitudCockpit(null);
+                              setSuscripcionCockpit(subAsociada);
+                            } else {
+                              setSuscripcionCockpit(null);
+                              setSolicitudCockpit(sol);
+                            }
+                          }}
+                          className="flex-1 py-2 bg-cyan-600 hover:bg-cyan-700 text-white font-bold text-xs rounded-xl shadow transition-all flex items-center justify-center gap-1.5"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Ver Cockpit / Fotos</span>
+                        </button>
+                        <button
+                          onClick={() => handleRevertirActivacion(sol)}
+                          disabled={revirtiendoId === sol.id}
+                          title="Revertir activación si fue marcada por error"
+                          className="px-3 py-2 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 font-bold text-xs rounded-xl transition-all flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <RotateCcw className={`w-3.5 h-3.5 ${revirtiendoId === sol.id ? "animate-spin" : ""}`} />
+                          <span>Revertir</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -1335,11 +1503,15 @@ export default function StarlinkFleetView({
         }}
       />
 
-      {/* ── MODAL 3: COCKPIT DE ACTIVACIÓN STARLINK ── */}
+      {/* ── MODAL 3: COCKPIT DE ACTIVACIÓN / EXPEDIENTE STARLINK ── */}
       <StarlinkCockpitActivacionModal
-        isOpen={Boolean(solicitudCockpit)}
+        isOpen={Boolean(solicitudCockpit) || Boolean(suscripcionCockpit)}
         solicitud={solicitudCockpit}
-        onClose={() => setSolicitudCockpit(null)}
+        suscripcionEditar={suscripcionCockpit}
+        onClose={() => {
+          setSolicitudCockpit(null);
+          setSuscripcionCockpit(null);
+        }}
         onActivated={async () => {
           await fetchSolicitudes();
           await fetchPoolStats();

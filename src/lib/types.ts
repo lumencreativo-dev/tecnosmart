@@ -111,6 +111,36 @@ export interface ResumenCotizacion {
 // GESTIÓN ESPECIALIZADA DE FLOTA STARLINK
 // ─────────────────────────────────────────────────────────────
 
+export interface StarlinkSetupItemAdicional {
+  id: string;
+  concepto: string;
+  cantidad: number;
+  precio_unitario: number;
+}
+
+export interface StarlinkSetupInfo {
+  tipo_puesta_en_marcha?: "instalacion_y_activacion" | "solo_activacion";
+  incluir_instalacion?: boolean;
+  costo_instalacion?: number;
+  incluir_activacion?: boolean;
+  costo_activacion?: number;
+  requiere_equipos_red?: boolean;
+  cantidad_equipos_red?: number;
+  tipos_equipos_red?: string[];
+  precio_unitario_equipo_red?: number;
+  requiere_cableado_utp?: boolean;
+  metros_utp?: number;
+  precio_metro_utp?: number;
+  requiere_router_nuevo?: boolean;
+  requiere_mastil_especial?: boolean;
+  detalle_red_cliente?: string;
+  acepto_alcance?: boolean;
+  otros_adicionales?: StarlinkSetupItemAdicional[];
+  setup_facturado?: boolean;
+  setup_total_usd?: number;
+  notas_instalador?: string;
+}
+
 export interface StarlinkMetadata {
   wifi_ssid?: string;
   wifi_password?: string;
@@ -126,6 +156,8 @@ export interface StarlinkMetadata {
   cedula_trasera_url?: string;
   notas_soporte?: string;
   ubicacion_detalles?: string;
+  solicitud_origen_id?: string;
+  setup_info?: StarlinkSetupInfo;
 }
 
 export function isStarlinkSubscription(sub: {
@@ -257,6 +289,7 @@ export interface SolicitudStarlink {
   cedula_frontal_url?: string;
   cedula_trasera_url?: string;
   notas?: string;
+  setup_info?: StarlinkSetupInfo;
   estado: "pendiente" | "en_proceso" | "activada" | "rechazada";
   origen?: "web_cliente" | "asistida_tienda";
   created_at?: string;

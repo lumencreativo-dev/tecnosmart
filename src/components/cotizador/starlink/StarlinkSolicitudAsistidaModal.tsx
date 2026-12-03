@@ -14,8 +14,10 @@ import {
   Wifi,
   Sparkles,
   AlertTriangle,
+  Wrench,
 } from "lucide-react";
 import { guardarSolicitudStarlink } from "@/lib/starlinkSolicitudes";
+import { crearSetupPorDefecto } from "@/lib/starlinkSetupConfig";
 
 interface Props {
   isOpen: boolean;
@@ -38,6 +40,17 @@ export default function StarlinkSolicitudAsistidaModal({
   const [wifiSsid, setWifiSsid] = useState("");
   const [wifiPassword, setWifiPassword] = useState("");
   const [notas, setNotas] = useState("");
+
+  // Alcance de puesta en marcha
+  const [tipoPuestaEnMarcha, setTipoPuestaEnMarcha] = useState<"instalacion_y_activacion" | "solo_activacion">(
+    "instalacion_y_activacion"
+  );
+  const [requiereEquiposRed, setRequiereEquiposRed] = useState(false);
+  const [cantidadEquiposRed, setCantidadEquiposRed] = useState(1);
+  const [requiereCableadoUtp, setRequiereCableadoUtp] = useState(false);
+  const [metrosUtpEstimados, setMetrosUtpEstimados] = useState("");
+  const [requiereRouterNuevo, setRequiereRouterNuevo] = useState(false);
+  const [requiereMastilEspecial, setRequiereMastilEspecial] = useState(false);
 
   const [fotoFrontal, setFotoFrontal] = useState<string | null>(null);
   const [fotoTrasera, setFotoTrasera] = useState<string | null>(null);
@@ -83,6 +96,16 @@ export default function StarlinkSolicitudAsistidaModal({
       cedula_frontal_url: fotoFrontal || undefined,
       cedula_trasera_url: fotoTrasera || undefined,
       notas: notas.trim() ? `[Asistida Tienda/WhatsApp]: ${notas.trim()}` : "[Asistida Tienda/WhatsApp]",
+      setup_info: {
+        ...crearSetupPorDefecto(tipoPuestaEnMarcha),
+        requiere_equipos_red: requiereEquiposRed,
+        cantidad_equipos_red: requiereEquiposRed ? cantidadEquiposRed : 0,
+        requiere_cableado_utp: requiereCableadoUtp,
+        metros_utp: requiereCableadoUtp ? Number(metrosUtpEstimados) || 0 : 0,
+        requiere_router_nuevo: requiereRouterNuevo,
+        requiere_mastil_especial: requiereMastilEspecial,
+        acepto_alcance: true,
+      },
       estado: "pendiente",
       origen: "asistida_tienda",
     });
@@ -288,6 +311,110 @@ export default function StarlinkSolicitudAsistidaModal({
                   </label>
                 )}
               </div>
+            </div>
+          </div>
+
+          {/* Alcance de Puesta en Marcha y Red */}
+          <div className="border border-[var(--ts-border)] rounded-xl p-3.5 bg-[var(--ts-surface-2)]/40 space-y-3">
+            <div className="flex items-center gap-2">
+              <Wrench className="w-3.5 h-3.5 text-cyan-400" />
+              <span className="text-xs font-bold text-[var(--ts-text-primary)]">
+                Alcance de Puesta en Marcha y Adicionales de Red
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setTipoPuestaEnMarcha("instalacion_y_activacion")}
+                className={`py-2 px-3 rounded-xl border text-[11px] font-bold transition-all ${
+                  tipoPuestaEnMarcha === "instalacion_y_activacion"
+                    ? "bg-[var(--ts-red)]/10 border-[var(--ts-red)] text-[var(--ts-text-primary)]"
+                    : "bg-[var(--ts-surface)] border-[var(--ts-border)] text-[var(--ts-text-muted)]"
+                }`}
+              >
+                Instalación + Activación
+              </button>
+              <button
+                type="button"
+                onClick={() => setTipoPuestaEnMarcha("solo_activacion")}
+                className={`py-2 px-3 rounded-xl border text-[11px] font-bold transition-all ${
+                  tipoPuestaEnMarcha === "solo_activacion"
+                    ? "bg-[var(--ts-red)]/10 border-[var(--ts-red)] text-[var(--ts-text-primary)]"
+                    : "bg-[var(--ts-surface)] border-[var(--ts-border)] text-[var(--ts-text-muted)]"
+                }`}
+              >
+                Solo Activación
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+              <label className="flex items-center gap-2 p-2 rounded-lg bg-[var(--ts-surface)] border border-[var(--ts-border)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={requiereEquiposRed}
+                  onChange={(e) => setRequiereEquiposRed(e.target.checked)}
+                  className="accent-[var(--ts-red)]"
+                />
+                <span className="font-semibold text-[var(--ts-text-primary)]">Reconfigurar Repetidores/Routers</span>
+              </label>
+
+              {requiereEquiposRed && (
+                <div className="flex items-center gap-2 p-2 rounded-lg bg-[var(--ts-surface)] border border-[var(--ts-border)]">
+                  <span className="text-[var(--ts-text-muted)] font-bold">Cant:</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={cantidadEquiposRed}
+                    onChange={(e) => setCantidadEquiposRed(Math.max(1, Number(e.target.value) || 1))}
+                    className="w-16 bg-[var(--ts-surface-2)] border border-[var(--ts-border)] rounded px-2 py-0.5 text-xs font-bold text-[var(--ts-text-primary)]"
+                  />
+                </div>
+              )}
+
+              <label className="flex items-center gap-2 p-2 rounded-lg bg-[var(--ts-surface)] border border-[var(--ts-border)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={requiereCableadoUtp}
+                  onChange={(e) => setRequiereCableadoUtp(e.target.checked)}
+                  className="accent-[var(--ts-red)]"
+                />
+                <span className="font-semibold text-[var(--ts-text-primary)]">Cableado UTP adicional</span>
+              </label>
+
+              {requiereCableadoUtp && (
+                <div className="flex items-center gap-2 p-2 rounded-lg bg-[var(--ts-surface)] border border-[var(--ts-border)]">
+                  <span className="text-[var(--ts-text-muted)] font-bold">Mts est:</span>
+                  <input
+                    type="number"
+                    min={0}
+                    placeholder="Ej: 25"
+                    value={metrosUtpEstimados}
+                    onChange={(e) => setMetrosUtpEstimados(e.target.value)}
+                    className="w-20 bg-[var(--ts-surface-2)] border border-[var(--ts-border)] rounded px-2 py-0.5 text-xs font-bold text-[var(--ts-text-primary)]"
+                  />
+                </div>
+              )}
+
+              <label className="flex items-center gap-2 p-2 rounded-lg bg-[var(--ts-surface)] border border-[var(--ts-border)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={requiereRouterNuevo}
+                  onChange={(e) => setRequiereRouterNuevo(e.target.checked)}
+                  className="accent-[var(--ts-red)]"
+                />
+                <span className="font-semibold text-[var(--ts-text-primary)]">Router / AP nuevo</span>
+              </label>
+
+              <label className="flex items-center gap-2 p-2 rounded-lg bg-[var(--ts-surface)] border border-[var(--ts-border)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={requiereMastilEspecial}
+                  onChange={(e) => setRequiereMastilEspecial(e.target.checked)}
+                  className="accent-[var(--ts-red)]"
+                />
+                <span className="font-semibold text-[var(--ts-text-primary)]">Mástil / Soporte especial</span>
+              </label>
             </div>
           </div>
 

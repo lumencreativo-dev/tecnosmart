@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
+import { useRouter } from "next/navigation";
 import {
   X,
   Satellite,
@@ -26,18 +27,28 @@ import {
   Box,
   Pencil,
   Save,
+  Wrench,
+  Plus,
+  Trash2,
+  Receipt,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { formatUSD } from "@/lib/utils";
-import type { SolicitudStarlink } from "@/lib/types";
-import { packStarlinkData, StarlinkMetadata } from "@/lib/types";
+import type { SolicitudStarlink, StarlinkSetupInfo } from "@/lib/types";
+import { packStarlinkData, extractStarlinkData, StarlinkMetadata } from "@/lib/types";
 import { exportarStarlinkFichaPDF } from "@/components/pdf/StarlinkFichaPDF";
 import { actualizarEstadoSolicitud, actualizarDatosSolicitud } from "@/lib/starlinkSolicitudes";
 import { obtenerPoolAlias, marcarAliasAsignado, StarlinkEmailAlias } from "@/lib/starlinkEmailPool";
-import type { ServicioRecurrente } from "../SuscripcionesManager";
+import {
+  crearSetupPorDefecto,
+  calcularTotalSetup,
+  generarLineasSetup,
+} from "@/lib/starlinkSetupConfig";
+import type { ServicioRecurrente, Suscripcion } from "../SuscripcionesManager";
 
 interface Props {
   solicitud: SolicitudStarlink | null;
+  suscripcionEditar?: Suscripcion | null;
   isOpen: boolean;
   onClose: () => void;
   onActivated: () => void;
@@ -45,12 +56,14 @@ interface Props {
 }
 
 export default function StarlinkCockpitActivacionModal({
-  solicitud,
+  solicitud: solicitudProp,
+  suscripcionEditar,
   isOpen,
   onClose,
   onActivated,
   servicios,
 }: Props) {
+  const router = useRouter();
   // ── Estados editables de los datos del cliente ──
   const [nombreCompleto, setNombreCompleto] = useState("");
   const [cedulaRif, setCedulaRif] = useState("");
@@ -81,34 +94,92 @@ export default function StarlinkCockpitActivacionModal({
   // Pool de Alias Cloudflare
   const [poolDisponibles, setPoolDisponibles] = useState<StarlinkEmailAlias[]>([]);
 
-  // Inicializar y sincronizar campos cuando se abre o cambia la solicitud
-  useEffect(() => {
-    if (solicitud && isOpen) {
-      setNombreCompleto(solicitud.nombre_completo || "");
-      setCedulaRif(solicitud.cedula_rif || "");
-      setTelefono(solicitud.telefono || "");
-      setEmailCliente(solicitud.email || "");
-      setDireccion(solicitud.direccion || "");
-      setPlanDeseado(solicitud.plan_deseado || "Starlink Residencial");
+  // Liquidación de Puesta en Marcha y Materiales (Setup)
+  const [setupInfo, setSetupInfo] = useState<StarlinkSetupInfo>(() => crearSetupPorDefecto());
+  const [incluirPrimerMesFactura, setIncluirPrimerMesFactura] = useState(true);
+  const [nuevoExtraConcepto, setNuevoExtraConcepto] = useState("");
+  const [nuevoExtraCantidad, setNuevoExtraCantidad] = useState("1");
+  const [nuevoExtraPrecio, setNuevoExtraPrecio] = useState("");
 
-      const serial = solicitud.kit_serial || (solicitud.notas && solicitud.notas.length < 35 ? solicitud.notas.trim() : "");
-      setKitSerial(serial || "");
-      // Correo y clave de la cuenta Starlink inician 100% vacíos para ingresar el alias de Cloudflare
-      setCorreoStarlink("");
-      setClaveStarlink("");
-      setWifiSsid(solicitud.wifi_ssid_preferido || `Starlink-${(solicitud.nombre_completo || "").split(" ")[0]}`);
-      setWifiPassword(solicitud.wifi_password_preferido || "Tecno2026*");
+  // Construir objeto solicitud unificado (ya sea desde solicitud pendiente o suscripción activa en modo expediente)
+  const solicitud: SolicitudStarlink | null = useMemo(() => {
+    if (solicitudProp) return solicitudProp;
+    if (!suscripcionEditar) return null;
+    const meta = extractStarlinkData(suscripcionEditar);
+    return {
+      id: meta.solicitud_origen_id,
+      nombre_completo: suscripcionEditar.clientes?.empresa || suscripcionEditar.clientes?.contacto || "",
+      cedula_rif: suscripcionEditar.clientes?.rif_cedula || "",
+      telefono: suscripcionEditar.clientes?.telefono || "",
+      email: suscripcionEditar.clientes?.email || "",
+      direccion: meta.direccion_instalacion || suscripcionEditar.clientes?.direccion || "",
+      coordenadas_gps: meta.ubicacion_detalles,
+      plan_deseado: meta.plan_starlink || suscripcionEditar.servicios_recurrentes?.nombre || "Starlink Residencial",
+      kit_serial: meta.kit_serial || suscripcionEditar.equipo_serial || "",
+      wifi_ssid_preferido: meta.wifi_ssid || "",
+      wifi_password_preferido: meta.wifi_password || "",
+      cedula_frontal_url: meta.cedula_frontal_url,
+      cedula_trasera_url: meta.cedula_trasera_url,
+      notas: meta.notas_soporte,
+      setup_info: meta.setup_info,
+      estado: "activada",
+      origen: "web_cliente",
+    };
+  }, [solicitudProp, suscripcionEditar]);
+
+  // Inicializar y sincronizar campos cuando se abre o cambia la solicitud/suscripción
+  useEffect(() => {
+    if (!isOpen) return;
+
+    if (suscripcionEditar) {
+      const meta = extractStarlinkData(suscripcionEditar);
+      setNombreCompleto(suscripcionEditar.clientes?.empresa || suscripcionEditar.clientes?.contacto || "");
+      setCedulaRif(suscripcionEditar.clientes?.rif_cedula || "");
+      setTelefono(suscripcionEditar.clientes?.telefono || "");
+      setEmailCliente(suscripcionEditar.clientes?.email || "");
+      setDireccion(meta.direccion_instalacion || suscripcionEditar.clientes?.direccion || "");
+      setPlanDeseado(meta.plan_starlink || suscripcionEditar.servicios_recurrentes?.nombre || "Starlink Residencial");
+      setKitSerial(meta.kit_serial || suscripcionEditar.equipo_serial || "");
+      setCorreoStarlink(meta.correo_starlink || suscripcionEditar.credenciales_usuario || "");
+      setClaveStarlink(meta.clave_starlink || suscripcionEditar.credenciales_clave || "");
+      setWifiSsid(meta.wifi_ssid || "");
+      setWifiPassword(meta.wifi_password || "");
+      setDiaCorte(Number(meta.dia_corte) || new Date().getDate());
+      setEsVip(Boolean(meta.es_vip || Number(suscripcionEditar.monto || 0) <= 0));
+      setSetupInfo(meta.setup_info || crearSetupPorDefecto("instalacion_y_activacion"));
       setModoEdicion(false);
       setErrorMsg(null);
       setMensajeGuardado(null);
+    } else if (solicitudProp) {
+      setNombreCompleto(solicitudProp.nombre_completo || "");
+      setCedulaRif(solicitudProp.cedula_rif || "");
+      setTelefono(solicitudProp.telefono || "");
+      setEmailCliente(solicitudProp.email || "");
+      setDireccion(solicitudProp.direccion || "");
+      setPlanDeseado(solicitudProp.plan_deseado || "Starlink Residencial");
 
-      // Cargar correos disponibles del pool
-      obtenerPoolAlias().then((res) => {
-        const libres = res.pool.filter((p) => p.estado === "disponible");
-        setPoolDisponibles(libres);
-      });
+      const serial =
+        solicitudProp.kit_serial ||
+        (solicitudProp.notas && solicitudProp.notas.length < 35 ? solicitudProp.notas.trim() : "");
+      setKitSerial(serial || "");
+      setCorreoStarlink("");
+      setClaveStarlink("");
+      setWifiSsid(
+        solicitudProp.wifi_ssid_preferido ||
+          `Starlink-${(solicitudProp.nombre_completo || "").split(" ")[0]}`
+      );
+      setWifiPassword(solicitudProp.wifi_password_preferido || "Tecno2026*");
+      setSetupInfo(solicitudProp.setup_info || crearSetupPorDefecto("instalacion_y_activacion"));
+      setModoEdicion(false);
+      setErrorMsg(null);
+      setMensajeGuardado(null);
     }
-  }, [solicitud, isOpen]);
+
+    obtenerPoolAlias().then((res) => {
+      const libres = res.pool.filter((p) => p.estado === "disponible");
+      setPoolDisponibles(libres);
+    });
+  }, [solicitudProp, suscripcionEditar, isOpen]);
 
   if (!isOpen || !solicitud) return null;
 
@@ -211,11 +282,65 @@ export default function StarlinkCockpitActivacionModal({
 
   const feeSoporte = esVip ? 0 : 10;
   const montoTotal = costoBase + feeSoporte;
+  const totalSetupUSD = calcularTotalSetup(setupInfo);
+  const esModoEdicionSuscripcion = Boolean(suscripcionEditar);
 
-  // Confirmar y procesar activación
+  const handleAgregarExtra = () => {
+    if (!nuevoExtraConcepto.trim()) return;
+    const nuevo = {
+      id: `ext-${Date.now()}`,
+      concepto: nuevoExtraConcepto.trim(),
+      cantidad: Math.max(1, Number(nuevoExtraCantidad) || 1),
+      precio_unitario: Math.max(0, Number(nuevoExtraPrecio) || 0),
+    };
+    setSetupInfo((prev) => ({
+      ...prev,
+      otros_adicionales: [...(prev.otros_adicionales || []), nuevo],
+    }));
+    setNuevoExtraConcepto("");
+    setNuevoExtraCantidad("1");
+    setNuevoExtraPrecio("");
+  };
+
+  const handleIrAFacturarSetup = (clienteIdParam?: string) => {
+    const lineasSetup = generarLineasSetup(setupInfo);
+    const lineasFactura = [...lineasSetup];
+    if (incluirPrimerMesFactura && montoTotal > 0) {
+      lineasFactura.push({
+        concepto: `Mensualidad ${planNombre} (1er Mes)`,
+        cantidad: 1,
+        precio_unitario: montoTotal,
+        subtotal: montoTotal,
+      });
+    }
+    if (lineasFactura.length === 0) {
+      alert("Agrega al menos un monto de instalación, activación, cableado o mensualidad para facturar.");
+      return;
+    }
+
+    const params = new URLSearchParams({
+      modo: "venta_directa",
+      cliente_id: clienteIdParam || suscripcionEditar?.cliente_id || "",
+      cliente_nombre: nombreCompleto.trim(),
+      cliente_rif: cedulaRif.trim(),
+      cliente_telefono: telefono.trim(),
+      lineas: JSON.stringify(
+        lineasFactura.map((l) => ({
+          descripcion: l.concepto,
+          cantidad: l.cantidad,
+          precio_unitario: l.precio_unitario,
+        }))
+      ),
+    });
+
+    onClose();
+    router.push(`/facturacion?${params.toString()}`);
+  };
+
+  // Confirmar y procesar activación (o guardar cambios en modo expediente)
   const handleConfirmarActivacion = async () => {
     if (!correoStarlink.trim() || !kitSerial.trim()) {
-      setErrorMsg("El correo de la cuenta Starlink y el Serial del KIT son obligatorios para completar la activación.");
+      setErrorMsg("El correo de la cuenta Starlink y el Serial del KIT son obligatorios.");
       return;
     }
 
@@ -223,6 +348,77 @@ export default function StarlinkCockpitActivacionModal({
     setErrorMsg(null);
 
     try {
+      const setupFinal: StarlinkSetupInfo = {
+        ...setupInfo,
+        setup_total_usd: totalSetupUSD,
+      };
+
+      // ── MODO EDICIÓN / EXPEDIENTE DE SUSCRIPCIÓN EXISTENTE ──
+      if (suscripcionEditar) {
+        if (suscripcionEditar.cliente_id) {
+          await supabase
+            .from("clientes")
+            .update({
+              contacto: nombreCompleto.trim(),
+              empresa: nombreCompleto.trim(),
+              rif_cedula: cedulaRif.trim(),
+              telefono: telefono.trim(),
+              email: emailCliente.trim() || null,
+              direccion: direccion.trim(),
+            })
+            .eq("id", suscripcionEditar.cliente_id);
+        }
+
+        const prevMeta = extractStarlinkData(suscripcionEditar);
+        const metaActualizada: StarlinkMetadata = {
+          ...prevMeta,
+          wifi_ssid: wifiSsid.trim(),
+          wifi_password: wifiPassword.trim(),
+          correo_starlink: correoStarlink.trim(),
+          clave_starlink: claveStarlink.trim(),
+          plan_starlink: planNombre,
+          dia_corte: diaCorte,
+          direccion_instalacion: direccion.trim(),
+          kit_serial: kitSerial.trim(),
+          fee_soporte: feeSoporte,
+          es_vip: esVip,
+          setup_info: setupFinal,
+        };
+
+        const serializedNotas = packStarlinkData(metaActualizada, prevMeta.notas_soporte);
+
+        const { error: updErr } = await supabase
+          .from("suscripciones")
+          .update({
+            monto: montoTotal,
+            costo_base: costoBase,
+            credenciales_usuario: correoStarlink.trim(),
+            credenciales_clave: claveStarlink.trim(),
+            credenciales_notas: serializedNotas,
+            equipo_serial: kitSerial.trim(),
+          })
+          .eq("id", suscripcionEditar.id);
+
+        if (updErr) throw updErr;
+
+        if (prevMeta.solicitud_origen_id) {
+          await actualizarDatosSolicitud(prevMeta.solicitud_origen_id, {
+            nombre_completo: nombreCompleto.trim(),
+            cedula_rif: cedulaRif.trim(),
+            telefono: telefono.trim(),
+            email: emailCliente.trim() || undefined,
+            direccion: direccion.trim(),
+            plan_deseado: planDeseado,
+            kit_serial: kitSerial.trim() || undefined,
+            setup_info: setupFinal,
+          });
+        }
+
+        onActivated();
+        onClose();
+        return;
+      }
+
       // 1. Crear o buscar el cliente en la tabla 'clientes' de TecnoSmart
       let clienteId: string | null = null;
 
@@ -297,6 +493,8 @@ export default function StarlinkCockpitActivacionModal({
         cedula_trasera_url: solicitud.cedula_trasera_url,
         ubicacion_detalles: solicitud.coordenadas_gps,
         notas_soporte: solicitud.notas,
+        solicitud_origen_id: solicitud.id,
+        setup_info: setupFinal,
       };
 
       const serializedNotas = packStarlinkData(meta, solicitud.notas);
@@ -1065,22 +1263,282 @@ export default function StarlinkCockpitActivacionModal({
                   </div>
                 </div>
 
-                {/* Resumen Financiero */}
-                <div className="p-3 bg-[var(--ts-surface)] border border-[var(--ts-border)] rounded-xl flex items-center justify-between text-xs">
-                  <div>
-                    <span className="text-[10px] text-[var(--ts-text-muted)] block font-bold uppercase">Plan Seleccionado</span>
-                    <span className="font-bold text-[var(--ts-text-primary)]">{planNombre}</span>
+                {/* ── BLOQUE: LIQUIDACIÓN DE PUESTA EN MARCHA Y MATERIALES (SETUP) ── */}
+                <div className="p-4 bg-[var(--ts-surface)] border border-cyan-500/25 rounded-2xl space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Wrench className="w-4 h-4 text-cyan-400" />
+                      <span className="text-xs font-black uppercase tracking-wider text-[var(--ts-text-primary)]">
+                        Liquidación Setup & Materiales
+                      </span>
+                    </div>
+                    <span className="text-xs font-black text-cyan-400 font-mono">
+                      {formatUSD(totalSetupUSD)}
+                    </span>
                   </div>
-                  <div className="text-right">
-                    <span className="text-[10px] text-[var(--ts-text-muted)] block font-bold uppercase">Total Mensual</span>
-                    <span className="text-base font-black text-emerald-400 font-mono">{formatUSD(montoTotal)}</span>
+
+                  {/* Instalación Física & Activación */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="p-2.5 rounded-xl bg-[var(--ts-surface-2)] border border-[var(--ts-border)] space-y-1.5">
+                      <label className="flex items-center gap-2 text-[11px] font-bold text-[var(--ts-text-primary)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(setupInfo.incluir_instalacion)}
+                          onChange={(e) =>
+                            setSetupInfo((prev) => ({ ...prev, incluir_instalacion: e.target.checked }))
+                          }
+                          className="accent-[var(--ts-red)]"
+                        />
+                        <span>Instalación Física</span>
+                      </label>
+                      {setupInfo.incluir_instalacion && (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] text-[var(--ts-text-muted)]">$</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={setupInfo.costo_instalacion ?? 0}
+                            onChange={(e) =>
+                              setSetupInfo((prev) => ({
+                                ...prev,
+                                costo_instalacion: Number(e.target.value) || 0,
+                              }))
+                            }
+                            className="w-full bg-[var(--ts-surface)] border border-[var(--ts-border)] rounded-lg px-2 py-1 text-xs font-mono font-bold text-[var(--ts-text-primary)]"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-[var(--ts-surface-2)] border border-[var(--ts-border)] space-y-1.5">
+                      <label className="flex items-center gap-2 text-[11px] font-bold text-[var(--ts-text-primary)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(setupInfo.incluir_activacion)}
+                          onChange={(e) =>
+                            setSetupInfo((prev) => ({ ...prev, incluir_activacion: e.target.checked }))
+                          }
+                          className="accent-[var(--ts-red)]"
+                        />
+                        <span>Activación Cuenta</span>
+                      </label>
+                      {setupInfo.incluir_activacion && (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] text-[var(--ts-text-muted)]">$</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={setupInfo.costo_activacion ?? 0}
+                            onChange={(e) =>
+                              setSetupInfo((prev) => ({
+                                ...prev,
+                                costo_activacion: Number(e.target.value) || 0,
+                              }))
+                            }
+                            className="w-full bg-[var(--ts-surface)] border border-[var(--ts-border)] rounded-lg px-2 py-1 text-xs font-mono font-bold text-[var(--ts-text-primary)]"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Repetidores / Equipos de Red & Cableado UTP por Metraje */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {/* Repetidores / Routers */}
+                    <div className="p-2.5 rounded-xl bg-[var(--ts-surface-2)] border border-[var(--ts-border)] space-y-1.5">
+                      <label className="flex items-center gap-2 text-[11px] font-bold text-[var(--ts-text-primary)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(setupInfo.requiere_equipos_red)}
+                          onChange={(e) =>
+                            setSetupInfo((prev) => ({
+                              ...prev,
+                              requiere_equipos_red: e.target.checked,
+                              cantidad_equipos_red: e.target.checked ? prev.cantidad_equipos_red || 1 : 0,
+                            }))
+                          }
+                          className="accent-[var(--ts-red)]"
+                        />
+                        <span>Repetidores / Routers</span>
+                      </label>
+                      {setupInfo.requiere_equipos_red && (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <div>
+                            <span className="text-[9px] text-[var(--ts-text-muted)] block">Cant.</span>
+                            <input
+                              type="number"
+                              min={1}
+                              value={setupInfo.cantidad_equipos_red ?? 1}
+                              onChange={(e) =>
+                                setSetupInfo((prev) => ({
+                                  ...prev,
+                                  cantidad_equipos_red: Math.max(0, Number(e.target.value) || 0),
+                                }))
+                              }
+                              className="w-full bg-[var(--ts-surface)] border border-[var(--ts-border)] rounded-lg px-2 py-1 text-xs font-mono font-bold text-[var(--ts-text-primary)]"
+                            />
+                          </div>
+                          <div>
+                            <span className="text-[9px] text-[var(--ts-text-muted)] block">$/Und</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              value={setupInfo.precio_unitario_equipo_red ?? 0}
+                              onChange={(e) =>
+                                setSetupInfo((prev) => ({
+                                  ...prev,
+                                  precio_unitario_equipo_red: Number(e.target.value) || 0,
+                                }))
+                              }
+                              className="w-full bg-[var(--ts-surface)] border border-[var(--ts-border)] rounded-lg px-2 py-1 text-xs font-mono font-bold text-[var(--ts-text-primary)]"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Cableado UTP por Metraje */}
+                    <div className="p-2.5 rounded-xl bg-[var(--ts-surface-2)] border border-[var(--ts-border)] space-y-1.5">
+                      <label className="flex items-center gap-2 text-[11px] font-bold text-[var(--ts-text-primary)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(setupInfo.requiere_cableado_utp)}
+                          onChange={(e) =>
+                            setSetupInfo((prev) => ({ ...prev, requiere_cableado_utp: e.target.checked }))
+                          }
+                          className="accent-[var(--ts-red)]"
+                        />
+                        <span>Cableado UTP (Metros)</span>
+                      </label>
+                      {setupInfo.requiere_cableado_utp && (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <div>
+                            <span className="text-[9px] text-[var(--ts-text-muted)] block">Metros</span>
+                            <input
+                              type="number"
+                              min={0}
+                              value={setupInfo.metros_utp ?? 0}
+                              onChange={(e) =>
+                                setSetupInfo((prev) => ({
+                                  ...prev,
+                                  metros_utp: Math.max(0, Number(e.target.value) || 0),
+                                }))
+                              }
+                              className="w-full bg-[var(--ts-surface)] border border-[var(--ts-border)] rounded-lg px-2 py-1 text-xs font-mono font-bold text-[var(--ts-text-primary)]"
+                            />
+                          </div>
+                          <div>
+                            <span className="text-[9px] text-[var(--ts-text-muted)] block">$/Metro</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              value={setupInfo.precio_metro_utp ?? 0}
+                              onChange={(e) =>
+                                setSetupInfo((prev) => ({
+                                  ...prev,
+                                  precio_metro_utp: Number(e.target.value) || 0,
+                                }))
+                              }
+                              className="w-full bg-[var(--ts-surface)] border border-[var(--ts-border)] rounded-lg px-2 py-1 text-xs font-mono font-bold text-[var(--ts-text-primary)]"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Otros adicionales (Router nuevo, mástil, etc.) */}
+                  {(setupInfo.otros_adicionales || []).length > 0 && (
+                    <div className="space-y-1.5">
+                      {(setupInfo.otros_adicionales || []).map((ext) => (
+                        <div
+                          key={ext.id}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--ts-surface-2)] border border-[var(--ts-border)] text-[11px]"
+                        >
+                          <span className="font-semibold text-[var(--ts-text-primary)] truncate">
+                            {ext.cantidad}x {ext.concepto}
+                          </span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-mono font-bold text-cyan-400">
+                              {formatUSD(ext.cantidad * ext.precio_unitario)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSetupInfo((prev) => ({
+                                  ...prev,
+                                  otros_adicionales: (prev.otros_adicionales || []).filter((i) => i.id !== ext.id),
+                                }))
+                              }
+                              className="text-red-400 hover:text-red-300"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Mini form para añadir ítem adicional */}
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <input
+                      type="text"
+                      placeholder="Extra (ej: Mástil, Router nuevo)"
+                      value={nuevoExtraConcepto}
+                      onChange={(e) => setNuevoExtraConcepto(e.target.value)}
+                      className="flex-1 min-w-[140px] bg-[var(--ts-surface-2)] border border-[var(--ts-border)] rounded-lg px-2.5 py-1 text-[11px] text-[var(--ts-text-primary)]"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      placeholder="Cant"
+                      value={nuevoExtraCantidad}
+                      onChange={(e) => setNuevoExtraCantidad(e.target.value)}
+                      className="w-12 bg-[var(--ts-surface-2)] border border-[var(--ts-border)] rounded-lg px-2 py-1 text-[11px] text-center text-[var(--ts-text-primary)]"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      placeholder="$ Unit"
+                      value={nuevoExtraPrecio}
+                      onChange={(e) => setNuevoExtraPrecio(e.target.value)}
+                      className="w-20 bg-[var(--ts-surface-2)] border border-[var(--ts-border)] rounded-lg px-2 py-1 text-[11px] font-mono text-[var(--ts-text-primary)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAgregarExtra}
+                      className="px-2.5 py-1 bg-cyan-600 hover:bg-cyan-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1"
+                    >
+                      <Plus className="w-3 h-3" /> Añadir
+                    </button>
+                  </div>
+                </div>
+
+                {/* Resumen Financiero Dual (Setup + Mensualidad) */}
+                <div className="p-3 bg-[var(--ts-surface)] border border-[var(--ts-border)] rounded-xl space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className="text-[10px] text-[var(--ts-text-muted)] block font-bold uppercase">Plan Mensual (MRR)</span>
+                      <span className="font-bold text-[var(--ts-text-primary)]">{planNombre}</span>
+                    </div>
+                    <span className="text-base font-black text-emerald-400 font-mono">{formatUSD(montoTotal)}/mes</span>
+                  </div>
+                  <div className="flex items-center justify-between pt-2 border-t border-[var(--ts-border)]">
+                    <span className="text-[11px] font-bold text-cyan-400">Setup Único (Instalación / Red / UTP):</span>
+                    <span className="text-sm font-black text-cyan-400 font-mono">{formatUSD(totalSetupUSD)}</span>
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Botón de Confirmación Definitiva */}
-            <div className="pt-4 border-t border-[var(--ts-border)]">
+            {/* Botones de Confirmación y Facturación */}
+            <div className="pt-4 border-t border-[var(--ts-border)] space-y-2.5">
               <button
                 type="button"
                 onClick={handleConfirmarActivacion}
@@ -1090,12 +1548,39 @@ export default function StarlinkCockpitActivacionModal({
                 <Satellite className={`w-4 h-4 ${activando ? "animate-spin" : ""}`} />
                 <span>
                   {activando
-                    ? "Generando cliente y Ficha PDF..."
-                    : "✅ Confirmar Activación y Descargar Ficha PDF"}
+                    ? "Procesando..."
+                    : esModoEdicionSuscripcion
+                      ? "💾 Guardar Cambios del Expediente Starlink"
+                      : "✅ Confirmar Activación y Descargar Ficha PDF"}
                 </span>
               </button>
-              <p className="text-[10px] text-[var(--ts-text-muted)] text-center mt-2">
-                Crea al cliente en el CRM, agrega la antena a la flota activa y emite la Ficha de Entrega al instante.
+
+              {esModoEdicionSuscripcion && (
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <label className="flex items-center gap-1.5 text-[11px] text-[var(--ts-text-muted)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={incluirPrimerMesFactura}
+                      onChange={(e) => setIncluirPrimerMesFactura(e.target.checked)}
+                      className="accent-[var(--ts-red)]"
+                    />
+                    <span>Incluir 1er mes ({formatUSD(montoTotal)})</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => handleIrAFacturarSetup(suscripcionEditar?.cliente_id)}
+                    className="px-4 py-2 bg-[var(--ts-red)] hover:bg-red-700 text-white font-bold text-xs rounded-xl shadow transition-all flex items-center gap-1.5"
+                  >
+                    <Receipt className="w-3.5 h-3.5" />
+                    <span>Facturar Setup en /facturacion</span>
+                  </button>
+                </div>
+              )}
+
+              <p className="text-[10px] text-[var(--ts-text-muted)] text-center">
+                {esModoEdicionSuscripcion
+                  ? "Actualiza las credenciales, metraje UTP, adicionales y datos del cliente en tiempo real."
+                  : "Crea al cliente en el CRM, agrega la antena a la flota activa y emite la Ficha de Entrega al instante."}
               </p>
             </div>
           </div>

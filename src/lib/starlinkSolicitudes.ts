@@ -1,5 +1,6 @@
 import { supabase } from "@/lib/supabase/client";
 import type { SolicitudStarlink } from "@/lib/types";
+import { extractSetupFromNotas, packSetupInNotas } from "./starlinkSetupConfig";
 
 export function inferKitSerial(metaSerial?: string, rawNotes?: string): string {
   if (metaSerial && metaSerial.trim()) return metaSerial.trim();
@@ -39,7 +40,7 @@ export async function guardarSolicitudStarlink(
           wifi_password_preferido: solicitud.wifi_password_preferido || null,
           cedula_frontal_url: solicitud.cedula_frontal_url || null,
           cedula_trasera_url: solicitud.cedula_trasera_url || null,
-          notas: solicitud.notas || null,
+          notas: packSetupInNotas(solicitud.setup_info, solicitud.notas) || null,
           estado: solicitud.estado || "pendiente",
           origen: solicitud.origen || "web_cliente",
         },
@@ -62,6 +63,7 @@ export async function guardarSolicitudStarlink(
       cedula_trasera_url: solicitud.cedula_trasera_url,
       origen: solicitud.origen,
       estado: solicitud.estado || "pendiente",
+      setup_info: solicitud.setup_info,
     };
 
     const serializedNotas = `${solicitud.notas || ""}\n\n<!--STARLINK_ONBOARDING:${JSON.stringify(metadata)}-->`;
@@ -106,10 +108,15 @@ export async function obtenerSolicitudesStarlink(): Promise<SolicitudStarlink[]>
       .order("created_at", { ascending: false });
 
     if (!solErr && solData) {
-      return (solData as any[]).map((s) => ({
-        ...s,
-        kit_serial: s.kit_serial || inferKitSerial(undefined, s.notas),
-      })) as SolicitudStarlink[];
+      return (solData as any[]).map((s) => {
+        const { setup, notasLimpias } = extractSetupFromNotas(s.notas);
+        return {
+          ...s,
+          notas: notasLimpias,
+          setup_info: setup,
+          kit_serial: s.kit_serial || inferKitSerial(undefined, notasLimpias),
+        };
+      }) as SolicitudStarlink[];
     }
 
     // 2. Fallback: consultar clientes con tag 'starlink_onboarding_pendiente'
@@ -152,6 +159,7 @@ export async function obtenerSolicitudesStarlink(): Promise<SolicitudStarlink[]>
           cedula_frontal_url: meta.cedula_frontal_url || "",
           cedula_trasera_url: meta.cedula_trasera_url || "",
           notas: notasLimpias,
+          setup_info: meta.setup_info,
           estado: meta.estado || (c.tipo === "cliente_normal" ? "activada" : "pendiente"),
           origen: meta.origen || "web_cliente",
           created_at: c.created_at,
@@ -228,6 +236,9 @@ export async function actualizarDatosSolicitud(
     if (datos.plan_deseado !== undefined) updatePayload.plan_deseado = datos.plan_deseado;
     if (datos.wifi_ssid_preferido !== undefined) updatePayload.wifi_ssid_preferido = datos.wifi_ssid_preferido;
     if (datos.wifi_password_preferido !== undefined) updatePayload.wifi_password_preferido = datos.wifi_password_preferido;
+    if (datos.setup_info !== undefined || datos.notas !== undefined) {
+      updatePayload.notas = packSetupInNotas(datos.setup_info, datos.notas) || null;
+    }
 
     const { error: solErr } = await supabase
       .from("solicitudes_starlink")

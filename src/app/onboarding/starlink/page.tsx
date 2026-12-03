@@ -20,8 +20,19 @@ import {
   ArrowRight,
   Upload,
   Box,
+  Wrench,
+  Router,
+  Cable,
 } from "lucide-react";
 import { guardarSolicitudStarlink } from "@/lib/starlinkSolicitudes";
+import {
+  STARLINK_SETUP_TARIFAS,
+  STARLINK_SOPORTE_WHATSAPP,
+  TIPOS_EQUIPOS_RED,
+  crearSetupPorDefecto,
+  formatTarifaPublica,
+} from "@/lib/starlinkSetupConfig";
+import type { StarlinkSetupInfo } from "@/lib/types";
 
 const PLANES = [
   {
@@ -99,6 +110,19 @@ export default function StarlinkOnboardingPage() {
   const [wifiPassword, setWifiPassword] = useState("");
   const [notas, setNotas] = useState("");
 
+  // Alcance de puesta en marcha y adicionales de red
+  const [tipoPuestaEnMarcha, setTipoPuestaEnMarcha] = useState<"instalacion_y_activacion" | "solo_activacion">(
+    "instalacion_y_activacion"
+  );
+  const [requiereEquiposRed, setRequiereEquiposRed] = useState(false);
+  const [cantidadEquiposRed, setCantidadEquiposRed] = useState(1);
+  const [tiposEquiposRed, setTiposEquiposRed] = useState<string[]>([]);
+  const [requiereCableadoUtp, setRequiereCableadoUtp] = useState(false);
+  const [requiereRouterNuevo, setRequiereRouterNuevo] = useState(false);
+  const [requiereMastilEspecial, setRequiereMastilEspecial] = useState(false);
+  const [detalleRedCliente, setDetalleRedCliente] = useState("");
+  const [aceptoAlcance, setAceptoAlcance] = useState(false);
+
   // Fotos de cédula
   const [fotoFrontal, setFotoFrontal] = useState<string | null>(null);
   const [fotoTrasera, setFotoTrasera] = useState<string | null>(null);
@@ -171,8 +195,26 @@ export default function StarlinkOnboardingPage() {
       return;
     }
 
+    if (!aceptoAlcance) {
+      setErrorMsg("Por favor confirma que comprendes el alcance de instalación, activación y equipos adicionales.");
+      return;
+    }
+
     setEnviando(true);
     setErrorMsg(null);
+
+    const setupBase = crearSetupPorDefecto(tipoPuestaEnMarcha);
+    const setupInfo: StarlinkSetupInfo = {
+      ...setupBase,
+      requiere_equipos_red: requiereEquiposRed,
+      cantidad_equipos_red: requiereEquiposRed ? cantidadEquiposRed : 0,
+      tipos_equipos_red: requiereEquiposRed ? tiposEquiposRed : [],
+      requiere_cableado_utp: requiereCableadoUtp,
+      requiere_router_nuevo: requiereRouterNuevo,
+      requiere_mastil_especial: requiereMastilEspecial,
+      detalle_red_cliente: detalleRedCliente.trim() || undefined,
+      acepto_alcance: aceptoAlcance,
+    };
 
     const res = await guardarSolicitudStarlink({
       nombre_completo: nombreCompleto.trim(),
@@ -188,6 +230,7 @@ export default function StarlinkOnboardingPage() {
       cedula_frontal_url: fotoFrontal || undefined,
       cedula_trasera_url: fotoTrasera || undefined,
       notas: notas.trim() || undefined,
+      setup_info: setupInfo,
       estado: "pendiente",
       origen: "web_cliente",
     });
@@ -247,7 +290,7 @@ export default function StarlinkOnboardingPage() {
 
             <div className="pt-4 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-center gap-3">
               <a
-                href={`https://wa.me/584122789273?text=${encodeURIComponent(
+                href={`https://wa.me/${STARLINK_SOPORTE_WHATSAPP}?text=${encodeURIComponent(
                   `Hola TecnoSmart VZL, acabo de enviar mi formulario de activación Starlink a nombre de *${nombreCompleto}* (C.I. ${cedulaRif}). Quedo atento a la confirmación.`
                 )}`}
                 target="_blank"
@@ -600,12 +643,220 @@ export default function StarlinkOnboardingPage() {
               </div>
             </div>
 
-            {/* ── PASO 6: RED WIFI PREFERIDA ── */}
+            {/* ── PASO 6: PUESTA EN MARCHA Y RED LOCAL ── */}
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 space-y-5 shadow-lg">
+              <div className="flex items-center gap-2 pb-2 border-b border-slate-800">
+                <Wrench className="w-4 h-4 text-cyan-400" />
+                <h3 className="text-sm font-black uppercase tracking-wider text-white">
+                  6. Puesta en Marcha y Red Local
+                </h3>
+              </div>
+
+              {/* A. Instalación y Activación */}
+              <div className="space-y-2.5">
+                <label className="block text-xs font-bold text-slate-300">
+                  ¿Cómo realizaremos la instalación y activación de tu Starlink?
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setTipoPuestaEnMarcha("instalacion_y_activacion")}
+                    className={`p-4 rounded-2xl border text-left transition-all space-y-1.5 ${
+                      tipoPuestaEnMarcha === "instalacion_y_activacion"
+                        ? "bg-slate-950 border-[#c9242b] ring-1 ring-[#c9242b] shadow-md"
+                        : "bg-slate-950/50 border-slate-800 hover:border-slate-700"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-black text-xs text-white">Instalación Física + Activación</span>
+                      <span className="text-[9px] font-black px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                        {formatTarifaPublica(
+                          STARLINK_SETUP_TARIFAS.instalacionFisica + STARLINK_SETUP_TARIFAS.activacionCuenta
+                        )}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      Montaje/fijación estándar de antena en techo o pared, paso de cable original Starlink, alta de cuenta y Wi-Fi principal.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setTipoPuestaEnMarcha("solo_activacion")}
+                    className={`p-4 rounded-2xl border text-left transition-all space-y-1.5 ${
+                      tipoPuestaEnMarcha === "solo_activacion"
+                        ? "bg-slate-950 border-[#c9242b] ring-1 ring-[#c9242b] shadow-md"
+                        : "bg-slate-950/50 border-slate-800 hover:border-slate-700"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-black text-xs text-white">Solo Activación de Cuenta</span>
+                      <span className="text-[9px] font-black px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">
+                        {formatTarifaPublica(STARLINK_SETUP_TARIFAS.activacionCuenta)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      Para clientes que ya montaron físicamente su antena. Incluye gestión de cuenta Starlink y configuración del Wi-Fi principal.
+                    </p>
+                  </button>
+                </div>
+              </div>
+
+              {/* B. Repetidores / Routers adicionales */}
+              <div className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
+                <div className="flex items-start gap-2.5">
+                  <Router className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="text-xs font-bold text-white">
+                      ¿Necesitas reconfigurar o integrar repetidores, routers o puntos de acceso existentes?
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      La instalación estándar solo configura el router principal de Starlink. Equipos de terceros se presupuestan por equipo configurado.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setRequiereEquiposRed(false)}
+                    className={`py-2.5 px-3 rounded-xl border text-xs font-bold transition-all ${
+                      !requiereEquiposRed
+                        ? "bg-slate-900 border-[#c9242b] text-white"
+                        : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    No, solo Wi-Fi Starlink
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRequiereEquiposRed(true)}
+                    className={`py-2.5 px-3 rounded-xl border text-xs font-bold transition-all ${
+                      requiereEquiposRed
+                        ? "bg-amber-500/15 border-amber-500/60 text-amber-300"
+                        : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    Sí, integrar equipos extra
+                  </button>
+                </div>
+
+                {requiereEquiposRed && (
+                  <div className="pt-2 border-t border-slate-800/80 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-slate-300">Cantidad aproximada de equipos:</span>
+                      <div className="flex items-center gap-1.5">
+                        {[1, 2, 3, 4].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => setCantidadEquiposRed(n)}
+                            className={`w-8 h-8 rounded-lg text-xs font-black border transition-all ${
+                              cantidadEquiposRed === n
+                                ? "bg-[#c9242b] border-[#c9242b] text-white"
+                                : "bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500"
+                            }`}
+                          >
+                            {n === 4 ? "4+" : n}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      {TIPOS_EQUIPOS_RED.map((tipo) => {
+                        const active = tiposEquiposRed.includes(tipo);
+                        return (
+                          <button
+                            key={tipo}
+                            type="button"
+                            onClick={() =>
+                              setTiposEquiposRed((prev) =>
+                                active ? prev.filter((t) => t !== tipo) : [...prev, tipo]
+                              )
+                            }
+                            className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition-all ${
+                              active
+                                ? "bg-cyan-500/15 border-cyan-500/50 text-cyan-300"
+                                : "bg-slate-900 border-slate-800 text-slate-400 hover:text-white"
+                            }`}
+                          >
+                            {active ? "✓ " : "+ "}
+                            {tipo}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* C. Cableado, Routers nuevos o Mástil */}
+              <div className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Cable className="w-4 h-4 text-cyan-400" />
+                  <p className="text-xs font-bold text-white">
+                    ¿Requieres trabajos adicionales de cableado o equipos nuevos?
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2">
+                  <label className="flex items-center gap-2.5 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 cursor-pointer hover:border-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={requiereCableadoUtp}
+                      onChange={(e) => setRequiereCableadoUtp(e.target.checked)}
+                      className="accent-[#c9242b] w-4 h-4 rounded"
+                    />
+                    <span className="text-xs text-slate-200 font-semibold">
+                      Cableado de red UTP hacia otras habitaciones, pisos u oficinas (se cobra por metro utilizado)
+                    </span>
+                  </label>
+
+                  <label className="flex items-center gap-2.5 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 cursor-pointer hover:border-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={requiereRouterNuevo}
+                      onChange={(e) => setRequiereRouterNuevo(e.target.checked)}
+                      className="accent-[#c9242b] w-4 h-4 rounded"
+                    />
+                    <span className="text-xs text-slate-200 font-semibold">
+                      Adquirir o instalar un router / punto de acceso nuevo
+                    </span>
+                  </label>
+
+                  <label className="flex items-center gap-2.5 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 cursor-pointer hover:border-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={requiereMastilEspecial}
+                      onChange={(e) => setRequiereMastilEspecial(e.target.checked)}
+                      className="accent-[#c9242b] w-4 h-4 rounded"
+                    />
+                    <span className="text-xs text-slate-200 font-semibold">
+                      Mástil, tubo o soporte especial por altura o ubicación compleja
+                    </span>
+                  </label>
+                </div>
+
+                {(requiereEquiposRed || requiereCableadoUtp || requiereRouterNuevo || requiereMastilEspecial) && (
+                  <input
+                    type="text"
+                    placeholder="Cuéntanos brevemente qué áreas quieres cubrir o cuántos metros estimas..."
+                    value={detalleRedCliente}
+                    onChange={(e) => setDetalleRedCliente(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-2 text-xs text-white focus:outline-none focus:border-[#c9242b]"
+                  />
+                )}
+              </div>
+            </div>
+
+            {/* ── PASO 7: RED WIFI PREFERIDA ── */}
             <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 space-y-4 shadow-lg">
               <div className="flex items-center gap-2 pb-2 border-b border-slate-800">
                 <Wifi className="w-4 h-4 text-cyan-400" />
                 <h3 className="text-sm font-black uppercase tracking-wider text-white">
-                  6. Configuración de tu Red WiFi (Opcional)
+                  7. Configuración de tu Red WiFi (Opcional)
                 </h3>
               </div>
 
@@ -653,6 +904,54 @@ export default function StarlinkOnboardingPage() {
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-xs text-white focus:outline-none focus:border-[#c9242b] transition-colors"
                 />
               </div>
+            </div>
+
+            {/* ── RESUMEN TRANSPARENTE Y CONFORMIDAD ── */}
+            <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-5 space-y-3">
+              <p className="text-xs font-black uppercase tracking-wider text-slate-300">
+                Resumen de tu Solicitud
+              </p>
+              <div className="text-xs text-slate-300 space-y-1.5">
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Plan Mensual:</span>
+                  <span className="font-bold text-white">{planDeseado}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Puesta en marcha:</span>
+                  <span className="font-bold text-cyan-300">
+                    {tipoPuestaEnMarcha === "instalacion_y_activacion"
+                      ? "Instalación Física + Activación"
+                      : "Solo Activación de Cuenta"}
+                  </span>
+                </div>
+                {(requiereEquiposRed || requiereCableadoUtp || requiereRouterNuevo || requiereMastilEspecial) && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Adicionales solicitados:</span>
+                    <span className="font-bold text-amber-300 text-right">
+                      {[
+                        requiereEquiposRed ? `${cantidadEquiposRed} equipo(s) de red` : null,
+                        requiereCableadoUtp ? "Cableado UTP (por metro)" : null,
+                        requiereRouterNuevo ? "Router/AP nuevo" : null,
+                        requiereMastilEspecial ? "Mástil/Soporte especial" : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <label className="flex items-start gap-2.5 pt-2 border-t border-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={aceptoAlcance}
+                  onChange={(e) => setAceptoAlcance(e.target.checked)}
+                  className="accent-[#c9242b] w-4 h-4 rounded mt-0.5 shrink-0"
+                />
+                <span className="text-[11px] text-slate-300 leading-relaxed">
+                  Entiendo y acepto que la instalación física, la activación de cuenta y la configuración o cableado de repetidores/routers adicionales son servicios técnicos independientes al valor del plan mensual.
+                </span>
+              </label>
             </div>
 
             {/* ── BOTÓN DE ENVÍO FINAL ── */}
