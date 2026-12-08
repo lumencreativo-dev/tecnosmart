@@ -305,6 +305,20 @@ export default function SuscripcionesManager() {
   const [showPassword, setShowPassword] = useState(false);
   const [copiado, setCopiado] = useState<string | null>(null);
 
+  // Corrección / edición / eliminación de pagos y fecha de próximo cobro en Drawer
+  const [pagoEnEdicion, setPagoEnEdicion] = useState<{
+    id: string;
+    fecha_pago: string;
+    monto: string;
+    referencia: string;
+    notas: string;
+  } | null>(null);
+  const [pagoParaEliminar, setPagoParaEliminar] = useState<SuscripcionPago | null>(null);
+  const [retrocederCicloAlEliminar, setRetrocederCicloAlEliminar] = useState(true);
+  const [procesandoPago, setProcesandoPago] = useState(false);
+  const [editandoProximoPago, setEditandoProximoPago] = useState(false);
+  const [nuevoProximoPago, setNuevoProximoPago] = useState("");
+
   // Modales
   const [showModal, setShowModal] = useState(false);
   const [formType, setFormType] = useState<"suscripcion" | "servicio">("suscripcion");
@@ -444,6 +458,10 @@ export default function SuscripcionesManager() {
   const abrirDetalle = async (s: Suscripcion) => {
     setSelected(s);
     setShowPassword(false);
+    setPagoEnEdicion(null);
+    setPagoParaEliminar(null);
+    setEditandoProximoPago(false);
+    setNuevoProximoPago(s.proximo_pago || "");
     setLoadingDrawerData(true);
     try {
       const { data: pagos } = await supabase
@@ -1228,6 +1246,116 @@ export default function SuscripcionesManager() {
     } catch (e: any) {
       console.error(e);
       alert("Error al renovar: " + e.message);
+    }
+  };
+
+  // ─────────────────────────────────────────────────────────────
+  // EDITAR / ELIMINAR PAGOS HISTÓRICOS Y CORREGIR PRÓXIMO PAGO
+  // ─────────────────────────────────────────────────────────────
+  const calcularFechaCicloAnterior = (fechaISO: string, ciclo: string): string => {
+    const base = parseLocalDate(fechaISO);
+    const prev = parseLocalDate(fechaISO);
+    switch (ciclo) {
+      case "Mensual":
+        prev.setMonth(base.getMonth() - 1);
+        break;
+      case "Bimestral":
+        prev.setMonth(base.getMonth() - 2);
+        break;
+      case "Trimestral":
+        prev.setMonth(base.getMonth() - 3);
+        break;
+      case "Semestral":
+        prev.setMonth(base.getMonth() - 6);
+        break;
+      case "Anual":
+        prev.setFullYear(base.getFullYear() - 1);
+        break;
+      default:
+        prev.setMonth(base.getMonth() - 1);
+    }
+    return toLocalDateISO(prev);
+  };
+
+  const handleGuardarEdicionPago = async () => {
+    if (!pagoEnEdicion || !selected) return;
+    if (!pagoEnEdicion.referencia.trim()) {
+      alert("La referencia no puede estar vacía.");
+      return;
+    }
+    setProcesandoPago(true);
+    try {
+      const { error } = await supabase
+        .from("suscripciones_pagos")
+        .update({
+          fecha_pago: pagoEnEdicion.fecha_pago,
+          monto: Number(pagoEnEdicion.monto) || 0,
+          referencia: pagoEnEdicion.referencia.trim(),
+          notas: pagoEnEdicion.notas.trim(),
+        })
+        .eq("id", pagoEnEdicion.id);
+
+      if (error) throw error;
+
+      setPagoEnEdicion(null);
+      await abrirDetalle(selected);
+    } catch (e: any) {
+      console.error(e);
+      alert("Error al actualizar el pago: " + e.message);
+    } finally {
+      setProcesandoPago(false);
+    }
+  };
+
+  const handleConfirmarEliminarPago = async () => {
+    if (!pagoParaEliminar || !selected) return;
+    setProcesandoPago(true);
+    try {
+      const { error: delErr } = await supabase
+        .from("suscripciones_pagos")
+        .delete()
+        .eq("id", pagoParaEliminar.id);
+      if (delErr) throw delErr;
+
+      let fechaActualizada = selected.proximo_pago;
+      if (retrocederCicloAlEliminar && selected.proximo_pago) {
+        fechaActualizada = calcularFechaCicloAnterior(selected.proximo_pago, selected.ciclo_facturacion);
+        const { error: updErr } = await supabase
+          .from("suscripciones")
+          .update({ proximo_pago: fechaActualizada })
+          .eq("id", selected.id);
+        if (updErr) throw updErr;
+      }
+
+      setPagoParaEliminar(null);
+      await fetchData();
+      await abrirDetalle({ ...selected, proximo_pago: fechaActualizada });
+    } catch (e: any) {
+      console.error(e);
+      alert("Error al eliminar el pago: " + e.message);
+    } finally {
+      setProcesandoPago(false);
+    }
+  };
+
+  const handleGuardarProximoPago = async () => {
+    if (!selected || !nuevoProximoPago) return;
+    setProcesandoPago(true);
+    try {
+      const { error } = await supabase
+        .from("suscripciones")
+        .update({ proximo_pago: nuevoProximoPago })
+        .eq("id", selected.id);
+      if (error) throw error;
+
+      setEditandoProximoPago(false);
+      await fetchData();
+      setSelected((prev) => (prev ? { ...prev, proximo_pago: nuevoProximoPago } : null));
+    } catch (e: any) {
+      console.error(e);
+      alert("Error al actualizar fecha de próximo pago: " + e.message);
+    } finally {
+      setProcesandoPago(false);
     }
   };
 
@@ -3018,13 +3146,53 @@ export default function SuscripcionesManager() {
                       {selected.ciclo_facturacion}
                     </span>
                   </div>
-                  <p className="text-xs text-[var(--ts-text-muted)] flex items-center gap-1.5">
-                    <Calendar className="w-3.5 h-3.5" />
-                    Próximo Pago:{" "}
-                    <span className={`font-bold ${isDue(selected.proximo_pago) ? "text-amber-500" : "text-[var(--ts-text-primary)]"}`}>
-                      {formatFecha(selected.proximo_pago)}
-                    </span>
-                  </p>
+                  {editandoProximoPago ? (
+                    <div className="flex items-center gap-2 mt-1 flex-wrap">
+                      <input
+                        type="date"
+                        value={nuevoProximoPago}
+                        onChange={(e) => setNuevoProximoPago(e.target.value)}
+                        className="bg-[var(--ts-surface)] border border-[var(--ts-border)] rounded-lg px-2 py-1 text-xs text-[var(--ts-text-primary)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleGuardarProximoPago}
+                        disabled={procesandoPago}
+                        className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold"
+                      >
+                        Guardar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditandoProximoPago(false);
+                          setNuevoProximoPago(selected.proximo_pago || "");
+                        }}
+                        className="px-2 py-1 text-[11px] text-[var(--ts-text-muted)] hover:text-[var(--ts-text-primary)]"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="text-xs text-[var(--ts-text-muted)] flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5" />
+                      <span>Próximo Pago:</span>
+                      <span className={`font-bold ${isDue(selected.proximo_pago) ? "text-amber-500" : "text-[var(--ts-text-primary)]"}`}>
+                        {formatFecha(selected.proximo_pago)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNuevoProximoPago(selected.proximo_pago || "");
+                          setEditandoProximoPago(true);
+                        }}
+                        title="Corregir fecha de próximo pago"
+                        className="p-1 rounded-md hover:bg-[var(--ts-surface)] text-[var(--ts-text-muted)] hover:text-blue-400 transition-colors"
+                      >
+                        <Edit className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
 
                   {/* Acciones Rápidas de Estado (Pausar / Cancelar / Reactivar) */}
                   <div className="flex items-center gap-2 mt-3 pt-2.5 border-t border-[var(--ts-border)] flex-wrap">
@@ -3382,35 +3550,189 @@ export default function SuscripcionesManager() {
                     No hay registros de pagos previos.
                   </div>
                 ) : (
-                  <div className="border border-[var(--ts-border)] rounded-xl overflow-hidden">
-                    <table className="w-full text-left border-collapse text-xs">
-                      <thead>
-                        <tr className="bg-[var(--ts-surface-2)] text-[var(--ts-text-muted)] text-[9px] uppercase border-b border-[var(--ts-border)]">
-                          <th className="px-3 py-2">Fecha</th>
-                          <th className="px-3 py-2">Monto</th>
-                          <th className="px-3 py-2">Referencia</th>
-                          <th className="px-3 py-2">Notas</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[var(--ts-border)]">
-                        {pagosHistorial.map((pago) => (
-                          <tr key={pago.id} className="hover:bg-[var(--ts-surface-2)]/50">
-                            <td className="px-3 py-2 text-[var(--ts-text-primary)] font-semibold">
-                              {formatFecha(pago.fecha_pago || pago.created_at)}
-                            </td>
-                            <td className="px-3 py-2 font-black text-emerald-400">
-                              {formatUSD(pago.monto)}
-                            </td>
-                            <td className="px-3 py-2 text-[var(--ts-text-muted)] font-mono">
-                              {pago.referencia || "—"}
-                            </td>
-                            <td className="px-3 py-2 text-[var(--ts-text-muted)] text-[11px] truncate max-w-[120px]">
-                              {pago.notas || "—"}
-                            </td>
+                  <div className="space-y-3">
+                    <div className="border border-[var(--ts-border)] rounded-xl overflow-hidden">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-[var(--ts-surface-2)] text-[var(--ts-text-muted)] text-[9px] uppercase border-b border-[var(--ts-border)]">
+                            <th className="px-3 py-2">Fecha</th>
+                            <th className="px-3 py-2">Monto</th>
+                            <th className="px-3 py-2">Referencia</th>
+                            <th className="px-3 py-2">Notas</th>
+                            <th className="px-2 py-2 text-right">Acciones</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--ts-border)]">
+                          {pagosHistorial.map((pago) => (
+                            <tr key={pago.id} className="hover:bg-[var(--ts-surface-2)]/50">
+                              <td className="px-3 py-2 text-[var(--ts-text-primary)] font-semibold">
+                                {formatFecha(pago.fecha_pago || pago.created_at)}
+                              </td>
+                              <td className="px-3 py-2 font-black text-emerald-400">
+                                {formatUSD(pago.monto)}
+                              </td>
+                              <td className="px-3 py-2 text-[var(--ts-text-muted)] font-mono">
+                                {pago.referencia || "—"}
+                              </td>
+                              <td className="px-3 py-2 text-[var(--ts-text-muted)] text-[11px] truncate max-w-[100px]">
+                                {pago.notas || "—"}
+                              </td>
+                              <td className="px-2 py-2 text-right">
+                                <div className="flex items-center justify-end gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPagoParaEliminar(null);
+                                      setPagoEnEdicion({
+                                        id: pago.id,
+                                        fecha_pago: (pago.fecha_pago || pago.created_at || "").split("T")[0],
+                                        monto: String(pago.monto ?? 0),
+                                        referencia: pago.referencia || "",
+                                        notas: pago.notas || "",
+                                      });
+                                    }}
+                                    title="Editar este pago"
+                                    className="p-1 rounded-md hover:bg-[var(--ts-surface-2)] text-[var(--ts-text-muted)] hover:text-blue-400 transition-colors"
+                                  >
+                                    <Edit className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPagoEnEdicion(null);
+                                      setRetrocederCicloAlEliminar(true);
+                                      setPagoParaEliminar(pago);
+                                    }}
+                                    title="Eliminar pago registrado por error"
+                                    className="p-1 rounded-md hover:bg-red-500/10 text-[var(--ts-text-muted)] hover:text-red-400 transition-colors"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Panel inline: Editar pago */}
+                    {pagoEnEdicion && (
+                      <div className="p-3.5 bg-[var(--ts-surface-2)] border border-blue-500/30 rounded-xl space-y-2.5 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-black uppercase tracking-wider text-blue-400">
+                            Corregir Datos del Pago
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setPagoEnEdicion(null)}
+                            className="text-[var(--ts-text-muted)] hover:text-[var(--ts-text-primary)]"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="text-[10px] font-bold text-[var(--ts-text-muted)] block mb-0.5">Fecha</label>
+                            <input
+                              type="date"
+                              value={pagoEnEdicion.fecha_pago}
+                              onChange={(e) => setPagoEnEdicion({ ...pagoEnEdicion, fecha_pago: e.target.value })}
+                              className="w-full bg-[var(--ts-surface)] border border-[var(--ts-border)] rounded-lg px-2 py-1 text-xs text-[var(--ts-text-primary)]"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-bold text-[var(--ts-text-muted)] block mb-0.5">Monto ($)</label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              value={pagoEnEdicion.monto}
+                              onChange={(e) => setPagoEnEdicion({ ...pagoEnEdicion, monto: e.target.value })}
+                              className="w-full bg-[var(--ts-surface)] border border-[var(--ts-border)] rounded-lg px-2 py-1 text-xs font-mono text-[var(--ts-text-primary)]"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-bold text-[var(--ts-text-muted)] block mb-0.5">Referencia</label>
+                            <input
+                              type="text"
+                              value={pagoEnEdicion.referencia}
+                              onChange={(e) => setPagoEnEdicion({ ...pagoEnEdicion, referencia: e.target.value })}
+                              className="w-full bg-[var(--ts-surface)] border border-[var(--ts-border)] rounded-lg px-2 py-1 text-xs font-mono text-[var(--ts-text-primary)]"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-bold text-[var(--ts-text-muted)] block mb-0.5">Notas</label>
+                            <input
+                              type="text"
+                              value={pagoEnEdicion.notas}
+                              onChange={(e) => setPagoEnEdicion({ ...pagoEnEdicion, notas: e.target.value })}
+                              className="w-full bg-[var(--ts-surface)] border border-[var(--ts-border)] rounded-lg px-2 py-1 text-xs text-[var(--ts-text-primary)]"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex justify-end gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setPagoEnEdicion(null)}
+                            className="px-3 py-1 text-xs font-bold text-[var(--ts-text-muted)]"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleGuardarEdicionPago}
+                            disabled={procesandoPago}
+                            className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold"
+                          >
+                            {procesandoPago ? "Guardando..." : "Guardar Cambios"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Panel inline: Confirmar eliminación de pago */}
+                    {pagoParaEliminar && (
+                      <div className="p-3.5 bg-red-500/10 border border-red-500/30 rounded-xl space-y-2.5 text-xs">
+                        <p className="font-bold text-red-400">
+                          ¿Eliminar el pago de {formatUSD(pagoParaEliminar.monto)} (Ref: {pagoParaEliminar.referencia || "—"})?
+                        </p>
+                        {selected.proximo_pago && (
+                          <label className="flex items-start gap-2 text-[11px] text-[var(--ts-text-primary)] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={retrocederCicloAlEliminar}
+                              onChange={(e) => setRetrocederCicloAlEliminar(e.target.checked)}
+                              className="accent-[var(--ts-red)] mt-0.5"
+                            />
+                            <span>
+                              Retroceder <strong>Próximo Pago</strong> un ciclo automáticamente (de{" "}
+                              <strong>{formatFecha(selected.proximo_pago)}</strong> a{" "}
+                              <strong className="text-emerald-400">
+                                {formatFecha(calcularFechaCicloAnterior(selected.proximo_pago, selected.ciclo_facturacion))}
+                              </strong>
+                              )
+                            </span>
+                          </label>
+                        )}
+                        <div className="flex justify-end gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setPagoParaEliminar(null)}
+                            className="px-3 py-1 text-xs font-bold text-[var(--ts-text-muted)]"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleConfirmarEliminarPago}
+                            disabled={procesandoPago}
+                            className="px-3 py-1 bg-[var(--ts-red)] hover:bg-red-700 text-white rounded-lg text-xs font-bold"
+                          >
+                            {procesandoPago ? "Eliminando..." : "Confirmar Eliminación"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

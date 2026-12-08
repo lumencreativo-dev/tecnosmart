@@ -91,6 +91,12 @@ export default function StarlinkOnboardingModal({
   useEffect(() => {
     if (!isOpen) return;
 
+    // Siempre limpiar estados de confirmación/error al abrir (tanto en creación como en edición)
+    setExitoGuardado(false);
+    setSuscripcionCreada(null);
+    setErrorMsg(null);
+    setGuardando(false);
+
     if (suscripcionEditar) {
       const meta = extractStarlinkData(suscripcionEditar);
       setSelectedCliente(suscripcionEditar.clientes as any);
