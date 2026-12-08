@@ -1171,32 +1171,50 @@ export default function SuscripcionesManager() {
   // ─────────────────────────────────────────────────────────────
   // RENOVAR Y REGISTRAR PAGO
   // ─────────────────────────────────────────────────────────────
-  const openRenovarModal = (s: Suscripcion) => {
-    const actual = parseLocalDate(s.proximo_pago);
-    const nextDate = parseLocalDate(s.proximo_pago);
-    switch (s.ciclo_facturacion) {
+  // Suma o resta meses respetando el día fijo (evita desbordamiento de JS en días 29, 30 y 31)
+  const desplazarMesesSeguro = (fechaISO: string, meses: number): string => {
+    const base = parseLocalDate(fechaISO);
+    const diaOriginal = base.getDate();
+    const targetMonthIndex = base.getMonth() + meses;
+    const targetYear = base.getFullYear() + Math.floor(targetMonthIndex / 12);
+    const normalizedMonth = ((targetMonthIndex % 12) + 12) % 12;
+    const ultimoDiaMesDestino = new Date(targetYear, normalizedMonth + 1, 0).getDate();
+    const diaFinal = Math.min(diaOriginal, ultimoDiaMesDestino);
+    return toLocalDateISO(new Date(targetYear, normalizedMonth, diaFinal));
+  };
+
+  const getMesesPorCiclo = (ciclo: string): number => {
+    switch (ciclo) {
       case "Mensual":
-        nextDate.setMonth(actual.getMonth() + 1);
-        break;
+        return 1;
       case "Bimestral":
-        nextDate.setMonth(actual.getMonth() + 2);
-        break;
+        return 2;
       case "Trimestral":
-        nextDate.setMonth(actual.getMonth() + 3);
-        break;
+        return 3;
       case "Semestral":
-        nextDate.setMonth(actual.getMonth() + 6);
-        break;
+        return 6;
       case "Anual":
-        nextDate.setFullYear(actual.getFullYear() + 1);
-        break;
+        return 12;
       default:
-        nextDate.setMonth(actual.getMonth() + 1);
+        return 1;
     }
+  };
+
+  const [avanzarFechaAlRenovar, setAvanzarFechaAlRenovar] = useState(true);
+  const [fechaProximoPagoOriginal, setFechaProximoPagoOriginal] = useState("");
+  const [fechaProximoPagoCalculada, setFechaProximoPagoCalculada] = useState("");
+
+  const openRenovarModal = (s: Suscripcion) => {
+    const meses = getMesesPorCiclo(s.ciclo_facturacion);
+    const fechaSiguiente = desplazarMesesSeguro(s.proximo_pago, meses);
+
+    setFechaProximoPagoOriginal(s.proximo_pago);
+    setFechaProximoPagoCalculada(fechaSiguiente);
+    setAvanzarFechaAlRenovar(true);
 
     setRenovarData({
       suscripcion_id: s.id,
-      proximo_pago: toLocalDateISO(nextDate),
+      proximo_pago: fechaSiguiente,
       fecha_pago: toLocalDateISO(),
       referencia: "",
       notas: "",
@@ -1253,28 +1271,7 @@ export default function SuscripcionesManager() {
   // EDITAR / ELIMINAR PAGOS HISTÓRICOS Y CORREGIR PRÓXIMO PAGO
   // ─────────────────────────────────────────────────────────────
   const calcularFechaCicloAnterior = (fechaISO: string, ciclo: string): string => {
-    const base = parseLocalDate(fechaISO);
-    const prev = parseLocalDate(fechaISO);
-    switch (ciclo) {
-      case "Mensual":
-        prev.setMonth(base.getMonth() - 1);
-        break;
-      case "Bimestral":
-        prev.setMonth(base.getMonth() - 2);
-        break;
-      case "Trimestral":
-        prev.setMonth(base.getMonth() - 3);
-        break;
-      case "Semestral":
-        prev.setMonth(base.getMonth() - 6);
-        break;
-      case "Anual":
-        prev.setFullYear(base.getFullYear() - 1);
-        break;
-      default:
-        prev.setMonth(base.getMonth() - 1);
-    }
-    return toLocalDateISO(prev);
+    return desplazarMesesSeguro(fechaISO, -getMesesPorCiclo(ciclo));
   };
 
   const handleGuardarEdicionPago = async () => {
@@ -4635,16 +4632,39 @@ export default function SuscripcionesManager() {
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-[var(--ts-text-muted)] mb-1.5 uppercase tracking-wider">
-                  Nueva Fecha de Próximo Pago
+              <div className="p-3 rounded-xl bg-[var(--ts-surface-2)] border border-[var(--ts-border)] space-y-2.5">
+                <label className="flex items-center justify-between gap-2 cursor-pointer">
+                  <span className="text-xs font-bold text-[var(--ts-text-primary)]">
+                    Avanzar fecha al siguiente ciclo
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={avanzarFechaAlRenovar}
+                    onChange={(e) => {
+                      const avanzar = e.target.checked;
+                      setAvanzarFechaAlRenovar(avanzar);
+                      setRenovarData((prev) => ({
+                        ...prev,
+                        proximo_pago: avanzar ? fechaProximoPagoCalculada : fechaProximoPagoOriginal,
+                      }));
+                    }}
+                    className="accent-[var(--ts-red)] w-4 h-4 rounded"
+                  />
                 </label>
-                <input
-                  type="date"
-                  value={renovarData.proximo_pago}
-                  onChange={(e) => setRenovarData({ ...renovarData, proximo_pago: e.target.value })}
-                  className="w-full bg-[var(--ts-surface-2)] border border-[var(--ts-border)] rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-[var(--ts-red)] text-[var(--ts-text-primary)] transition-colors"
-                />
+
+                <div>
+                  <label className="block text-[10px] font-bold text-[var(--ts-text-muted)] mb-1 uppercase tracking-wider">
+                    {avanzarFechaAlRenovar
+                      ? "Próximo Pago (Mantiene día fijo)"
+                      : "Próximo Pago (Se mantiene sin cambios)"}
+                  </label>
+                  <input
+                    type="date"
+                    value={renovarData.proximo_pago}
+                    onChange={(e) => setRenovarData({ ...renovarData, proximo_pago: e.target.value })}
+                    className="w-full bg-[var(--ts-surface)] border border-[var(--ts-border)] rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:border-[var(--ts-red)] text-[var(--ts-text-primary)] transition-colors"
+                  />
+                </div>
               </div>
 
               <div>
