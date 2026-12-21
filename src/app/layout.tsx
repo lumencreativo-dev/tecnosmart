@@ -45,13 +45,13 @@ export const metadata: Metadata = {
   icons: {
     icon: [
       { url: "/favicon.ico", sizes: "any" },
-      { url: "/brands/isotipo/isotipo-rojo.png", type: "image/png", sizes: "1080x1080" },
-      { url: "/icon.png", type: "image/png", sizes: "512x512" },
+      { url: "/icon-192.png", type: "image/png", sizes: "192x192" },
+      { url: "/icon-512.png", type: "image/png", sizes: "512x512" },
     ],
     apple: [
       { url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" },
     ],
-    shortcut: "/brands/isotipo/isotipo-rojo.png",
+    shortcut: "/icon-192.png",
   },
   manifest: "/manifest.json",
   appleWebApp: {

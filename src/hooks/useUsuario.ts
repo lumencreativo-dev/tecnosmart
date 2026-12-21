@@ -3,7 +3,7 @@
 // ─────────────────────────────────────────────────────────────
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { supabase } from "@/lib/supabase/client";
 import { ROLES_PREDETERMINADOS, RolDef } from "@/lib/permissions";
 
@@ -185,23 +185,25 @@ export function useUsuario() {
     };
   }, []);
 
-  // ── Construir Usuario Efectivo (Aplica simulación si está activa) ──
-  let usuarioEfectivo = usuarioReal;
-  if (rolSimulado && usuarioReal) {
-    const rolEncontrado = ROLES_PREDETERMINADOS.find((r) => r.id === rolSimulado);
-    if (rolEncontrado) {
-      usuarioEfectivo = {
-        ...usuarioReal,
-        rol_id: rolEncontrado.id,
-        roles: {
-          id: rolEncontrado.id,
-          nombre: `${rolEncontrado.nombre} (Simulación)`,
-          color: rolEncontrado.color,
-          permisos: rolEncontrado.permisos,
-        },
-      };
+  // ── Construir Usuario Efectivo (Aplica simulación si está activa, memoizado para evitar re-renders infinitos) ──
+  const usuarioEfectivo = useMemo(() => {
+    if (rolSimulado && usuarioReal) {
+      const rolEncontrado = ROLES_PREDETERMINADOS.find((r) => r.id === rolSimulado);
+      if (rolEncontrado) {
+        return {
+          ...usuarioReal,
+          rol_id: rolEncontrado.id,
+          roles: {
+            id: rolEncontrado.id,
+            nombre: `${rolEncontrado.nombre} (Simulación)`,
+            color: rolEncontrado.color,
+            permisos: rolEncontrado.permisos,
+          },
+        };
+      }
     }
-  }
+    return usuarioReal;
+  }, [usuarioReal, rolSimulado]);
 
   return {
     usuario: usuarioEfectivo,

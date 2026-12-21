@@ -110,7 +110,8 @@ const FORM_VACIO = {
 };
 
 export default function OrdenesTrabajoManager() {
-  const { usuario } = useUsuario();
+  const { usuario, loading: loadingUsuario } = useUsuario();
+  const usuarioId = usuario?.id;
   const [isTecHost, setIsTecHost] = useState(false);
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -162,6 +163,7 @@ export default function OrdenesTrabajoManager() {
 
   // ── Carga desacoplada de Órdenes y Papelera ────────────────────────────────
   const cargarOrdenes = useCallback(async () => {
+    if (loadingUsuario) return;
     setLoading(true);
     try {
       // 1. Cargar todas las órdenes
@@ -171,8 +173,8 @@ export default function OrdenesTrabajoManager() {
         .order("created_at", { ascending: false })
         .limit(300);
 
-      if ((!esAdmin && puedeVerPropias && usuario) || (esTecnicoAliado && !esAdmin && usuario)) {
-        q = q.or(`tecnico_lider_id.eq.${usuario.id},ayudantes.cs.{${usuario.id}},creado_por.eq.${usuario.id}`);
+      if ((!esAdmin && puedeVerPropias && usuarioId) || (esTecnicoAliado && !esAdmin && usuarioId)) {
+        q = q.or(`tecnico_lider_id.eq.${usuarioId},ayudantes.cs.{${usuarioId}},creado_por.eq.${usuarioId}`);
       }
 
       const { data, error: qErr } = await q;
@@ -214,7 +216,7 @@ export default function OrdenesTrabajoManager() {
     } finally {
       setLoading(false);
     }
-  }, [puedeCrear, puedeVerPropias, usuario]);
+  }, [loadingUsuario, usuarioId, esAdmin, esTecnicoAliado, puedeVerPropias]);
 
   // ── Cargar Directorio de Clientes, Cotizaciones y Facturas ──────────────────
   const cargarReferencias = async () => {

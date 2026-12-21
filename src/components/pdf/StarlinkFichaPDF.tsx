@@ -502,8 +502,11 @@ export async function exportarStarlinkFichaPDF(props: StarlinkFichaProps) {
   a.href     = url;
   const sanitizedName = (props.clienteNombre || "Cliente").replace(/[^a-zA-Z0-9_-]/g, "_");
   a.download = `Starlink_${sanitizedName}_TecnoSmart.pdf`;
+  a.style.display = "none";
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
 export default StarlinkFichaDocument;

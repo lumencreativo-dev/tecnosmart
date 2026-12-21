@@ -561,26 +561,30 @@ export default function StarlinkCockpitActivacionModal({
       }
 
       // 7. Generar y descargar inmediatamente la Ficha PDF formal con los datos corregidos
-      await exportarStarlinkFichaPDF({
-        clienteNombre: nombreCompleto.trim(),
-        clienteTelefono: telefono.trim(),
-        clienteEmail: emailCliente.trim() || undefined,
-        clienteRif: cedulaRif.trim(),
-        direccionInstalacion: direccion.trim(),
-        correoStarlink: correoStarlink.trim(),
-        claveStarlink: claveStarlink.trim(),
-        wifiSsid: wifiSsid.trim() || "Starlink",
-        wifiPassword: wifiPassword.trim() || "Configurado en sitio",
-        planNombre: planNombre,
-        estado: "Activo",
-        mensualidadUSD: montoTotal,
-        costoBaseUSD: costoBase,
-        feeSoporteUSD: feeSoporte,
-        esVip,
-        diaCorte,
-        kitSerial: kitSerial.trim(),
-        fechaEmision: new Date(),
-      });
+      try {
+        await exportarStarlinkFichaPDF({
+          clienteNombre: nombreCompleto.trim(),
+          clienteTelefono: telefono.trim(),
+          clienteEmail: emailCliente.trim() || undefined,
+          clienteRif: cedulaRif.trim(),
+          direccionInstalacion: direccion.trim(),
+          correoStarlink: correoStarlink.trim(),
+          claveStarlink: claveStarlink.trim(),
+          wifiSsid: wifiSsid.trim() || "Starlink",
+          wifiPassword: wifiPassword.trim() || "Configurado en sitio",
+          planNombre: planNombre,
+          estado: "Activo",
+          mensualidadUSD: montoTotal,
+          costoBaseUSD: costoBase,
+          feeSoporteUSD: feeSoporte,
+          esVip,
+          diaCorte,
+          kitSerial: kitSerial.trim(),
+          fechaEmision: new Date(),
+        });
+      } catch (pdfErr) {
+        console.warn("Aviso: No se pudo descargar el PDF automáticamente en este navegador:", pdfErr);
+      }
 
       // 8. Despachar automáticamente la Ficha Técnica por Correo Oficial al cliente
       if (emailCliente.trim()) {
@@ -620,7 +624,7 @@ export default function StarlinkCockpitActivacionModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
       <div className="fixed inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
 
-      <div className="relative w-full max-w-5xl bg-[var(--ts-surface)] border border-[var(--ts-border)] rounded-3xl shadow-2xl flex flex-col max-h-[92vh] overflow-hidden my-auto">
+      <div className="relative w-full max-w-5xl bg-[var(--ts-surface)] border border-[var(--ts-border)] rounded-3xl shadow-2xl flex flex-col max-h-[92dvh] overflow-hidden my-auto">
         {/* Header Cockpit */}
         <div className="px-6 py-4 border-b border-[var(--ts-border)] bg-[var(--ts-surface-2)] flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -662,7 +666,7 @@ export default function StarlinkCockpitActivacionModal({
         </div>
 
         {/* Cuerpo Dividido (Split Layout) */}
-        <div className="p-6 overflow-y-auto grid grid-cols-1 lg:grid-cols-2 gap-6 flex-1">
+        <div className="p-4 sm:p-6 overflow-y-auto grid grid-cols-1 lg:grid-cols-2 gap-6 flex-1 min-h-0 overscroll-contain">
           {/* ── PANEL IZQUIERDO: DATOS Y RECAUDOS DEL CLIENTE ── */}
           <div className="space-y-4">
             <div className="flex items-center justify-between pb-2 border-b border-[var(--ts-border)]">
@@ -1539,11 +1543,17 @@ export default function StarlinkCockpitActivacionModal({
 
             {/* Botones de Confirmación y Facturación */}
             <div className="pt-4 border-t border-[var(--ts-border)] space-y-2.5">
+              {errorMsg && (
+                <div className="p-3 bg-red-500/15 border border-red-500/40 rounded-xl text-xs text-red-400 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={handleConfirmarActivacion}
                 disabled={activando}
-                className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-700 text-white font-black text-xs rounded-xl shadow-lg transition-all flex items-center justify-center gap-2"
+                className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] disabled:bg-slate-700 text-white font-black text-xs rounded-xl shadow-lg transition-all flex items-center justify-center gap-2 touch-manipulation cursor-pointer"
               >
                 <Satellite className={`w-4 h-4 ${activando ? "animate-spin" : ""}`} />
                 <span>

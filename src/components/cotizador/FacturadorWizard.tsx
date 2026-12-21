@@ -313,6 +313,30 @@ export default function FacturadorWizard() {
         setRetencionIslrPct(data.clientes.retencion_islr_pct);
         setAplicaRetencionIslr(true);
       }
+    } else if (data.aplica_retenciones) {
+      if (typeof data.retencion_iva_pct === "number" && data.retencion_iva_pct > 0) {
+        setAplicaRetencionIva(true);
+        setRetencionIvaPct(data.retencion_iva_pct);
+      }
+      if (typeof data.retencion_islr_pct === "number" && data.retencion_islr_pct > 0) {
+        setAplicaRetencionIslr(true);
+        setRetencionIslrPct(data.retencion_islr_pct);
+      }
+    }
+
+    // Detectar si la cotización original se emitió exenta / sin IVA
+    const subCot = Number(data.subtotal || 0);
+    const descCot = Number(data.descuento || 0);
+    const baseCot = Math.max(0, subCot - descCot);
+    if (baseCot > 0 && Number(data.total || 0) > 0) {
+      const sinIva = Math.abs(Number(data.total) - baseCot) < 0.02;
+      setAplicaIva(!sinIva);
+      if (!sinIva) {
+        const pctDetectado = Math.round(((Number(data.total) - baseCot) / baseCot) * 100);
+        if (pctDetectado > 0 && pctDetectado <= 30) {
+          setIvaPct(pctDetectado);
+        }
+      }
     }
   };
 
@@ -471,7 +495,20 @@ export default function FacturadorWizard() {
   }, [metodoPago]);
 
   // ── Cálculos fiscales comunes (Bimoneda USD / VES) ──
-  const subtotalUsd  = modo === "desde_cotizacion" ? (cotizacion?.total || 0) : totalDirecto;
+  const baseCotizacionUsd = (() => {
+    if (!cotizacion) return 0;
+    const sub = Number(cotizacion.subtotal || 0);
+    const desc = Number(cotizacion.descuento || 0);
+    if (sub > 0) return Math.max(0, sub - desc);
+    const sumaDetalles = (cotizacion.cotizacion_detalles || []).reduce(
+      (s: number, d: any) => s + Number(d.cantidad || 1) * Number(d.precio_unitario || 0),
+      0
+    );
+    if (sumaDetalles > 0) return Math.max(0, sumaDetalles - desc);
+    return Number(cotizacion.total || 0);
+  })();
+
+  const subtotalUsd  = modo === "desde_cotizacion" ? baseCotizacionUsd : totalDirecto;
   const factorTasa   = tasaBcv > 0 ? tasaBcv : 1;
   const subtotalBs   = subtotalUsd * factorTasa;
 
