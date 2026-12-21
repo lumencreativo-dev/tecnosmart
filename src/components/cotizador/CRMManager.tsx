@@ -9,7 +9,7 @@ import {
   Edit, Copy, GitBranch, PenLine
 } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
-import { formatUSD, formatFecha } from "@/lib/utils";
+import { formatUSD, formatFecha, round2 } from "@/lib/utils";
 
 type CotizacionDB = any;
 
@@ -157,9 +157,36 @@ export default function CRMManager() {
         subtotal:       d.cantidad * d.precio_unitario,
       }));
 
-      const subtotal = lineas.reduce((s: number, l: any) => s + l.subtotal, 0);
-      const descuento = Number(cot.descuento || 0);
-      const total = Math.max(0, subtotal - descuento);
+      const subtotal = round2(lineas.reduce((s: number, l: any) => s + l.subtotal, 0));
+      const descuento = round2(Number(cot.descuento || 0));
+      const baseImponible = round2(Math.max(0, subtotal - descuento));
+
+      // Determinar si la cotización guardada incluía IVA (y qué alícuota) o era exenta
+      const totalGuardado = Number(cot.total || 0);
+      const sinIva = baseImponible > 0 && totalGuardado > 0 && Math.abs(totalGuardado - baseImponible) < 0.02;
+      const aplicaIva = !sinIva;
+      let ivaPct = 16;
+      if (aplicaIva && baseImponible > 0 && totalGuardado > baseImponible) {
+        const pctCalc = Math.round(((totalGuardado - baseImponible) / baseImponible) * 100);
+        if (pctCalc > 0 && pctCalc <= 30) ivaPct = pctCalc;
+      }
+      const ivaMonto = aplicaIva ? round2(baseImponible * (ivaPct / 100)) : 0;
+      const total = round2(baseImponible + ivaMonto);
+
+      const aplicaRetenciones = Boolean(cot.aplica_retenciones);
+      const retencionIvaPct = Number(cot.retencion_iva_pct || 0);
+      const retencionIslrPct = Number(cot.retencion_islr_pct || 0);
+      const aplicaRetencionIva = aplicaRetenciones && aplicaIva && retencionIvaPct > 0;
+      const aplicaRetencionIslr = aplicaRetenciones && retencionIslrPct > 0;
+      const retencionIvaMonto = aplicaRetencionIva ? round2(ivaMonto * (retencionIvaPct / 100)) : 0;
+      const subtotalServicios = round2(
+        lineas.filter((l: any) => l.tipo_item === "servicio").reduce((s: number, l: any) => s + l.subtotal, 0)
+      );
+      const factorDesc = subtotal > 0 ? baseImponible / subtotal : 1;
+      const baseIslr = subtotalServicios > 0 ? round2(subtotalServicios * factorDesc) : baseImponible;
+      const retencionIslrMonto = aplicaRetencionIslr ? round2(baseIslr * (retencionIslrPct / 100)) : 0;
+      const totalNeto = round2(Math.max(0, total - retencionIvaMonto - retencionIslrMonto));
+
       const aplicaEsquemaPago = total > 500;
 
       const isVES = Boolean(cot.notas?.toLowerCase().includes("bolívares") || cot.notas?.toLowerCase().includes("bolivares"));
@@ -176,13 +203,25 @@ export default function CRMManager() {
         resumen: {
           subtotal,
           descuento,
+          baseImponible,
+          aplicaIva,
+          ivaPct,
+          ivaMonto,
           total,
-          anticipo:         aplicaEsquemaPago ? total * 0.7 : 0,
-          saldo:            aplicaEsquemaPago ? total * 0.3 : 0,
+          anticipo:         aplicaEsquemaPago ? round2(total * 0.7) : 0,
+          saldo:            aplicaEsquemaPago ? round2(total * 0.3) : 0,
           aplicaEsquemaPago,
           moneda: isVES ? "VES" : "USD",
           modoCotizacion: modoCot,
           tasaBcv: (isVES || isUsdBCV) ? cotTasaBcv : undefined,
+          aplicaRetenciones,
+          aplicaRetencionIva,
+          retencionIvaPct,
+          retencionIvaMonto,
+          aplicaRetencionIslr,
+          retencionIslrPct,
+          retencionIslrMonto,
+          totalNeto,
         },
         notas: cot.notas || undefined,
         moneda: isVES ? "VES" : "USD",

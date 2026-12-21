@@ -8,6 +8,11 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+/** Redondeo contable/fiscal estricto a 2 decimales */
+export function round2(value: number): number {
+  return Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
+}
+
 /** Formatea número como USD: $1,234.56 */
 export function formatUSD(amount: number): string {
   return new Intl.NumberFormat("en-US", {

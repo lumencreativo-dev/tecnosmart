@@ -817,9 +817,9 @@ export function InformeTecnicoPDF({ orden, informe }: PDFProps) {
         {/* ── FOOTER INSTITUCIONAL ── */}
         <View style={S.footer} fixed>
           <View style={S.footerLeft}>
-            <Text style={S.footerCompany}>TECNOSMART VZL</Text>
-            <Text style={S.footerRIF}>RIF: J-XXXXXXXXX-X • tecnologiasmartvzl@gmail.com</Text>
-            <Text style={S.footerSocial}>@tecnosmartven • +58 424-000-0000</Text>
+            <Text style={S.footerCompany}>TECNO SMART VZL C.A</Text>
+            <Text style={S.footerRIF}>RIF: J-50701960-8 • contacto@somostecnosmart.com</Text>
+            <Text style={S.footerSocial}>@tecnosmartven • 0412-2789273</Text>
           </View>
           <View style={S.footerRight}>
             <Text style={S.footerPage} render={({ pageNumber, totalPages }) => `Pág. ${pageNumber} de ${totalPages}`} />

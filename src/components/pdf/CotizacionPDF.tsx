@@ -10,8 +10,8 @@ import {
   pdf,
   Image as PDFImage,
 } from "@react-pdf/renderer";
-import type { Cliente, LineaDetalle, ModoCotizacion, ResumenCotizacion } from "@/lib/types";
-import { formatFecha } from "@/lib/utils";
+import type { Cliente, LineaDetalle, ModoCotizacion, ResumenCotizacion, OpcionesPDFCotizacion } from "@/lib/types";
+import { formatFecha, round2 } from "@/lib/utils";
 import { LOGO_BLANCO_B64 } from "@/lib/assets/logo-b64";
 
 // ── Estilos ───────────────────────────────────────────────────
@@ -216,6 +216,7 @@ export interface CotizacionPDFProps {
   moneda?:        "USD" | "VES";
   modoCotizacion?: ModoCotizacion;
   tasaBcv?:       number;
+  opcionesPDF?:   Partial<OpcionesPDFCotizacion>;
 }
 
 function CotizacionDocument({
@@ -230,7 +231,15 @@ function CotizacionDocument({
   moneda,
   modoCotizacion,
   tasaBcv,
+  opcionesPDF,
 }: CotizacionPDFProps) {
+  // Opciones de visibilidad estratégica (referencias/tasa BCV apagadas por defecto)
+  const mostrarRefMonedaTotal    = opcionesPDF?.mostrarRefMonedaTotal ?? false;
+  const mostrarTasaHeader        = opcionesPDF?.mostrarTasaHeader ?? false;
+  const mostrarEtiquetaModoNotas = opcionesPDF?.mostrarEtiquetaModoNotas ?? false;
+  const mostrarNotas             = opcionesPDF?.mostrarNotas ?? true;
+  const mostrarCondiciones       = opcionesPDF?.mostrarCondiciones ?? true;
+
   // Manejo de modo de cotización, moneda y factor de conversión
   const modo = modoCotizacion || resumen.modoCotizacion;
   const isVES = modo === "VES" || (moneda || resumen.moneda) === "VES";
@@ -261,26 +270,34 @@ function CotizacionDocument({
     });
   };
 
-  // Cálculos consistentes
-  const baseImponible = typeof resumen.baseImponible === "number"
-    ? resumen.baseImponible
-    : Math.max(0, resumen.subtotal - (resumen.descuento || 0));
+  // Cálculos consistentes con redondeo contable a 2 decimales
+  const baseImponible = round2(
+    typeof resumen.baseImponible === "number"
+      ? resumen.baseImponible
+      : Math.max(0, resumen.subtotal - (resumen.descuento || 0))
+  );
 
   const ivaPct = typeof resumen.ivaPct === "number" ? resumen.ivaPct : 16;
   const aplicaIva = resumen.aplicaIva ?? true;
-  const ivaMonto = typeof resumen.ivaMonto === "number"
-    ? resumen.ivaMonto
-    : (aplicaIva ? baseImponible * (ivaPct / 100) : 0);
+  const ivaMonto = round2(
+    typeof resumen.ivaMonto === "number"
+      ? resumen.ivaMonto
+      : (aplicaIva ? baseImponible * (ivaPct / 100) : 0)
+  );
 
-  const totalPresupuesto = typeof resumen.total === "number" && resumen.total > 0
-    ? resumen.total
-    : baseImponible + ivaMonto;
+  const totalPresupuesto = round2(
+    typeof resumen.total === "number" && resumen.total >= baseImponible
+      ? resumen.total
+      : baseImponible + ivaMonto
+  );
 
-  const retIvaMonto = resumen.retencionIvaMonto || 0;
-  const retIslrMonto = resumen.retencionIslrMonto || 0;
-  const totalNeto = typeof resumen.totalNeto === "number"
-    ? resumen.totalNeto
-    : Math.max(0, totalPresupuesto - retIvaMonto - retIslrMonto);
+  const retIvaMonto = round2(resumen.retencionIvaMonto || 0);
+  const retIslrMonto = round2(resumen.retencionIslrMonto || 0);
+  const totalNeto = round2(
+    typeof resumen.totalNeto === "number"
+      ? resumen.totalNeto
+      : Math.max(0, totalPresupuesto - retIvaMonto - retIslrMonto)
+  );
 
   const tieneRetIva = Boolean(resumen.aplicaRetenciones && resumen.aplicaRetencionIva && retIvaMonto > 0);
   const tieneRetIslr = Boolean(resumen.aplicaRetenciones && resumen.aplicaRetencionIslr && retIslrMonto > 0);
@@ -302,7 +319,7 @@ function CotizacionDocument({
               <Text style={S.logoName}>TECNO SMART VZL C.A</Text>
               <Text style={S.logoSub}>TIENDA ESPECIALIZADA · SOLUCIONES TECNOLÓGICAS</Text>
               <View style={S.headerMeta}>
-                <Text style={S.headerMetaLine}>RIF: J-50701960-8  ·  Telf: 0412-2789273  ·  tecnosmartvzla@gmail.com</Text>
+                <Text style={S.headerMetaLine}>RIF: J-50701960-8  ·  Telf: 0412-2789273  ·  contacto@somostecnosmart.com</Text>
                 <Text style={S.headerMetaLine}>Av. Bolívar C/C c. Páez, Edif. Sta. Eduviges II, local-02, Tinaquillo, Cojedes</Text>
               </View>
             </View>
@@ -321,9 +338,9 @@ function CotizacionDocument({
               </Text>
             )}
             <Text style={[S.cotFecha, { marginTop: 2, fontFamily: "Helvetica-Bold", color: "#ffffff" }]}>
-              Moneda: {isVES ? "Bolívares (Bs. BCV)" : (isUsdBCV ? "Dólares Ref. BCV ($)" : "Dólares (USD Divisas)")}
+              Moneda: {isVES ? "Bolívares (Bs. BCV)" : (isUsdBCV ? "Dólares Ref. BCV ($)" : "Dólares (USD)")}
             </Text>
-            {(isVES || isUsdBCV) && currentTasaBcv > 0 && (
+            {mostrarTasaHeader && (isVES || isUsdBCV) && currentTasaBcv > 0 && (
               <Text style={[S.cotFecha, { color: "#ffdddd", fontSize: 7 }]}>
                 Tasa BCV del día: Bs. {currentTasaBcv.toFixed(2)}
               </Text>
@@ -443,16 +460,22 @@ function CotizacionDocument({
         {/* ── RESUMEN ── */}
         <View style={S.resumenWrap}>
           <View style={S.resumenBox}>
+            {resumen.descuento > 0 && (
+              <>
+                <View style={S.resumenRow}>
+                  <Text style={S.resumenLabel}>Subtotal</Text>
+                  <Text style={S.resumenVal}>{fmt(resumen.subtotal)}</Text>
+                </View>
+                <View style={S.resumenRow}>
+                  <Text style={S.resumenLabel}>(-) Descuento</Text>
+                  <Text style={[S.resumenVal, { color: "#c9242b" }]}>- {fmt(resumen.descuento)}</Text>
+                </View>
+              </>
+            )}
             <View style={S.resumenRow}>
               <Text style={S.resumenLabel}>Base Imponible</Text>
               <Text style={S.resumenVal}>{fmt(baseImponible)}</Text>
             </View>
-            {resumen.descuento > 0 && (
-              <View style={S.resumenRow}>
-                <Text style={S.resumenLabel}>Descuento</Text>
-                <Text style={S.resumenVal}>- {fmt(resumen.descuento)}</Text>
-              </View>
-            )}
             <View style={S.resumenRow}>
               <Text style={S.resumenLabel}>
                 (+) IVA ({aplicaIva ? `${ivaPct}%` : "Exento"})
@@ -465,7 +488,7 @@ function CotizacionDocument({
               <Text style={S.totalLabel}>TOTAL PRESUPUESTO</Text>
               <Text style={S.totalVal}>{fmt(totalPresupuesto)}</Text>
             </View>
-            {isVES && currentTasaBcv > 0 && (
+            {mostrarRefMonedaTotal && isVES && currentTasaBcv > 0 && (
               <View style={[S.resumenRow, { backgroundColor: "#fef2f2", paddingHorizontal: 10, paddingVertical: 4, borderBottom: "none" }]}>
                 <Text style={[S.resumenLabel, { fontSize: 7, color: "#991b1b", fontFamily: "Helvetica-Bold" }]}>
                   Ref. Base USD (BCV):
@@ -475,7 +498,7 @@ function CotizacionDocument({
                 </Text>
               </View>
             )}
-            {isUsdBCV && currentTasaBcv > 0 && (
+            {mostrarRefMonedaTotal && isUsdBCV && currentTasaBcv > 0 && (
               <View style={[S.resumenRow, { backgroundColor: "#fffbeb", paddingHorizontal: 10, paddingVertical: 4, borderBottom: "none" }]}>
                 <Text style={[S.resumenLabel, { fontSize: 7, color: "#92400e", fontFamily: "Helvetica-Bold" }]}>
                   Equiv. est. en Bs. (BCV):
@@ -529,46 +552,74 @@ function CotizacionDocument({
         )}
 
         {/* ── NOTAS ── */}
-        {notas && (
-          <View style={[S.seccion, { marginTop: 12 }]}>
-            <Text style={S.seccionTitulo}>Notas / Observaciones</Text>
-            <Text style={{ fontSize: 8, color: "#6e6e6e" }}>{notas}</Text>
-          </View>
-        )}
+        {(() => {
+          if (!mostrarNotas) return null;
+          const notasTextoBase = mostrarEtiquetaModoNotas
+            ? (notas || "").trim()
+            : (notas || "").replace(/\[Cotización (emitida|actualizada) en.*?\]/g, "").trim();
+          const notasActivas = (opcionesPDF?.notasPredefinidas || [])
+            .filter((n) => n.activo && n.texto.trim())
+            .map((n) => n.texto.trim());
+          const bloquesNotas = [notasTextoBase, ...notasActivas].filter(Boolean);
+          if (bloquesNotas.length === 0) return null;
+          return (
+            <View style={[S.seccion, { marginTop: 12 }]} wrap={false}>
+              <Text style={S.seccionTitulo}>Notas / Observaciones</Text>
+              {bloquesNotas.map((txt, idx) => (
+                <Text key={idx} style={{ fontSize: 8, color: "#6e6e6e", marginBottom: 2, lineHeight: 1.35 }}>
+                  {txt}
+                </Text>
+              ))}
+            </View>
+          );
+        })()}
 
         {/* ── GARANTÍAS ── */}
-        <View style={S.garantias}>
-          <Text style={S.garantiaTitulo}>Condiciones & Garantías</Text>
-          {[
-            "• Equipos: 1 año de garantía de fábrica (Hikvision).",
-            "• Instalación: 2 años de garantía bajo materiales y mano de obra TecnoSmart.",
-            "• Redes estructuradas: Hasta 5 años de garantía bajo protocolo TecnoSmart.",
-            (isVES || isUsdBCV)
-              ? "• Validez comercial: Cotización válida por 24 horas hábiles a partir de la fecha de emisión."
-              : "• Cotización válida por 15 días hábiles a partir de la fecha de emisión.",
-            ...(isVES && currentTasaBcv > 0
-              ? [
-                  `• Precios expresados en Bolívares (Bs.) calculados según tasa oficial del Banco Central de Venezuela (BCV: Bs. ${currentTasaBcv.toFixed(2)} / USD) a la fecha de emisión.`,
-                  "• Cláusula de Pago en Bolívares: El monto en Bolívares es referencial y sujeto a la tasa oficial del BCV vigente en la fecha y hora efectiva de la transferencia o pago.",
-                ]
-              : []),
-            ...(isUsdBCV && currentTasaBcv > 0
-              ? [
-                  `• Precios expresados en Dólares ($) con margen calculado bajo referencia oficial del Banco Central de Venezuela (BCV: Bs. ${currentTasaBcv.toFixed(2)} / USD).`,
-                  "• Cláusula de Pago: En caso de cancelar en Bolívares o vía transferencia bancaria, el importe se liquidará según la tasa oficial del BCV vigente en la fecha y hora efectiva del pago.",
-                ]
-              : []),
-          ].map((g) => (
-            <Text key={g} style={S.garantiaItem}>
-              {g}
-            </Text>
-          ))}
-        </View>
+        {(() => {
+          if (!mostrarCondiciones) return null;
+          const condicionesLista: string[] = opcionesPDF?.condiciones
+            ? opcionesPDF.condiciones
+                .filter((c) => c.activo && c.texto.trim())
+                .map((c) => {
+                  const t = c.texto.trim().replace(/\{\{TASA_BCV\}\}/g, currentTasaBcv > 0 ? `Bs. ${currentTasaBcv.toFixed(2)}` : "tasa oficial");
+                  return t.startsWith("•") ? t : `• ${t}`;
+                })
+            : [
+                "• Equipos: 1 año de garantía de fábrica.",
+                "• Instalación: 2 años de garantía bajo materiales y mano de obra TecnoSmart.",
+                "• Redes estructuradas: Hasta 5 años de garantía bajo protocolo TecnoSmart.",
+                (isVES || isUsdBCV)
+                  ? "• Validez comercial: Cotización válida por 24 horas hábiles a partir de la fecha de emisión."
+                  : "• Cotización válida por 15 días hábiles a partir de la fecha de emisión.",
+                ...((mostrarTasaHeader || mostrarRefMonedaTotal) && (isVES || isUsdBCV) && currentTasaBcv > 0
+                  ? [
+                      `• Referencia BCV: Calculado bajo tasa oficial del Banco Central de Venezuela (Bs. ${currentTasaBcv.toFixed(2)} / USD) a la fecha de emisión.`,
+                      "• Cláusula de Pago: En caso de cancelar en Bolívares o vía transferencia bancaria, el importe se liquidará según la tasa oficial del BCV vigente en la fecha y hora efectiva del pago.",
+                    ]
+                  : []),
+              ];
+          if (condicionesLista.length === 0) return null;
+          return (
+            <View style={S.garantias} wrap={false}>
+              <Text style={S.garantiaTitulo}>Condiciones & Garantías</Text>
+              {condicionesLista.map((g, idx) => (
+                <Text key={idx} style={S.garantiaItem}>
+                  {g}
+                </Text>
+              ))}
+            </View>
+          );
+        })()}
 
         {/* ── FOOTER ── */}
         <View style={S.footer} fixed>
-          <Text style={S.footerText}>TECNO SMART VZL C.A  ·  RIF: J-50701960-8  ·  Telf: 0412-2789273  ·  tecnosmartvzla@gmail.com</Text>
-          <Text style={S.footerText}>{numeroCot}</Text>
+          <Text style={S.footerText}>TECNO SMART VZL C.A  ·  RIF: J-50701960-8  ·  Telf: 0412-2789273  ·  contacto@somostecnosmart.com</Text>
+          <Text
+            style={S.footerText}
+            render={({ pageNumber, totalPages }) =>
+              totalPages > 1 ? `${numeroCot}  ·  Pág. ${pageNumber} de ${totalPages}` : numeroCot
+            }
+          />
         </View>
       </Page>
     </Document>
@@ -583,8 +634,11 @@ export async function exportarCotizacionPDF(props: CotizacionPDFProps) {
   a.href     = url;
   const fileName = props.esFactura ? (props.numeroFactura ?? props.numeroCot) : props.numeroCot;
   a.download = `${fileName}.pdf`;
+  a.style.display = "none";
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
 export default CotizacionDocument;

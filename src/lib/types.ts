@@ -107,6 +107,32 @@ export interface ResumenCotizacion {
   totalNeto?: number;
 }
 
+// ── Configuración Estratégica de Visibilidad y Plantillas PDF ──
+export interface ItemTextoPDF {
+  id: string;
+  texto: string;
+  activo: boolean;
+}
+
+export interface OpcionesPDFCotizacion {
+  plantillaId?: string;
+  mostrarRefMonedaTotal: boolean;    // Ref. en Bs. o USD debajo del Total (OFF por defecto)
+  mostrarTasaHeader: boolean;        // Tasa BCV del día en el encabezado (OFF por defecto)
+  mostrarEtiquetaModoNotas: boolean; // Etiqueta [Cotización emitida en ...] (OFF por defecto)
+  mostrarNotas: boolean;             // Bloque Notas / Observaciones en PDF
+  mostrarCondiciones: boolean;       // Bloque Condiciones & Garantías en PDF
+  notasPredefinidas: ItemTextoPDF[]; // Notas con switch ON/OFF individual
+  condiciones: ItemTextoPDF[];       // Condiciones con switch ON/OFF individual
+}
+
+export interface PlantillaCotizacionPDF {
+  id: string;
+  nombre: string;
+  descripcion?: string;
+  esSistema?: boolean;
+  opciones: OpcionesPDFCotizacion;
+}
+
 // ─────────────────────────────────────────────────────────────
 // GESTIÓN ESPECIALIZADA DE FLOTA STARLINK
 // ─────────────────────────────────────────────────────────────

@@ -9,7 +9,7 @@ import {
   ArrowUp, ArrowDown, Landmark, Coins, DollarSign,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
-import { formatUSD, tempId } from "@/lib/utils";
+import { formatUSD, tempId, round2 } from "@/lib/utils";
 import { buscarProductos, cargarServicios } from "@/lib/supabase/servicios";
 import type { Producto, Cliente, ServicioManoObra, ModoCotizacion } from "@/lib/types";
 import ClientePicker from "@/components/cotizador/ClientePicker";
@@ -508,29 +508,45 @@ export default function FacturadorWizard() {
     return Number(cotizacion.total || 0);
   })();
 
-  const subtotalUsd  = modo === "desde_cotizacion" ? baseCotizacionUsd : totalDirecto;
+  const subtotalUsd  = round2(modo === "desde_cotizacion" ? baseCotizacionUsd : totalDirecto);
   const factorTasa   = tasaBcv > 0 ? tasaBcv : 1;
-  const subtotalBs   = subtotalUsd * factorTasa;
+  const subtotalBs   = round2(subtotalUsd * factorTasa);
 
-  // Impuestos en USD
-  const ivaUsd       = aplicaIva ? subtotalUsd * (ivaPct / 100) : 0;
-  const igtfUsd      = aplicaIgtf ? subtotalUsd * (igtfPct / 100) : 0;
-  const totalUsd     = subtotalUsd + ivaUsd + igtfUsd;
+  // Impuestos en USD (Ley IGTF: 3% sobre el total pagado en divisas, es decir Base Imponible + IVA)
+  const ivaUsd       = aplicaIva ? round2(subtotalUsd * (ivaPct / 100)) : 0;
+  const baseIgtfUsd  = round2(subtotalUsd + ivaUsd);
+  const igtfUsd      = aplicaIgtf ? round2(baseIgtfUsd * (igtfPct / 100)) : 0;
+  const totalUsd     = round2(subtotalUsd + ivaUsd + igtfUsd);
 
   // Impuestos en Bs
-  const ivaBs        = aplicaIva ? subtotalBs * (ivaPct / 100) : 0;
-  const igtfBs       = aplicaIgtf ? subtotalBs * (igtfPct / 100) : 0;
-  const totalBs      = subtotalBs + ivaBs + igtfBs;
+  const ivaBs        = aplicaIva ? round2(subtotalBs * (ivaPct / 100)) : 0;
+  const baseIgtfBs   = round2(subtotalBs + ivaBs);
+  const igtfBs       = aplicaIgtf ? round2(baseIgtfBs * (igtfPct / 100)) : 0;
+  const totalBs      = round2(subtotalBs + ivaBs + igtfBs);
+
+  // Base de servicios para Retención ISLR (Decreto 1.808 Art. 9: aplica sobre servicios/mano de obra)
+  const lineasActivas = modo === "desde_cotizacion" ? (cotizacion?.cotizacion_detalles || []) : lineasDirectas;
+  const sumaLineasBruto = round2(
+    lineasActivas.reduce((s: number, l: any) => s + Number(l.cantidad || 1) * Number(l.precio_unitario || 0), 0)
+  );
+  const sumaServiciosBruto = round2(
+    lineasActivas
+      .filter((l: any) => l.tipo_item === "servicio")
+      .reduce((s: number, l: any) => s + Number(l.cantidad || 1) * Number(l.precio_unitario || 0), 0)
+  );
+  const factorDescFac = sumaLineasBruto > 0 ? subtotalUsd / sumaLineasBruto : 1;
+  const baseIslrUsd = sumaServiciosBruto > 0 ? round2(sumaServiciosBruto * factorDescFac) : subtotalUsd;
+  const baseIslrBs  = round2(baseIslrUsd * factorTasa);
 
   // ── Retenciones USD ──
-  const retencionIvaUsd  = (aplicaIva && aplicaRetencionIva) ? (ivaUsd * (retencionIvaPct / 100)) : 0;
-  const retencionIslrUsd = aplicaRetencionIslr ? (subtotalUsd * (retencionIslrPct / 100)) : 0;
-  const totalNetoUsd     = Math.max(0, totalUsd - retencionIvaUsd - retencionIslrUsd);
+  const retencionIvaUsd  = (aplicaIva && aplicaRetencionIva) ? round2(ivaUsd * (retencionIvaPct / 100)) : 0;
+  const retencionIslrUsd = aplicaRetencionIslr ? round2(baseIslrUsd * (retencionIslrPct / 100)) : 0;
+  const totalNetoUsd     = round2(Math.max(0, totalUsd - retencionIvaUsd - retencionIslrUsd));
 
   // ── Retenciones Bs ──
-  const retencionIvaBs  = (aplicaIva && aplicaRetencionIva) ? (ivaBs * (retencionIvaPct / 100)) : 0;
-  const retencionIslrBs = aplicaRetencionIslr ? (subtotalBs * (retencionIslrPct / 100)) : 0;
-  const totalNetoBs     = Math.max(0, totalBs - retencionIvaBs - retencionIslrBs);
+  const retencionIvaBs  = (aplicaIva && aplicaRetencionIva) ? round2(ivaBs * (retencionIvaPct / 100)) : 0;
+  const retencionIslrBs = aplicaRetencionIslr ? round2(baseIslrBs * (retencionIslrPct / 100)) : 0;
+  const totalNetoBs     = round2(Math.max(0, totalBs - retencionIvaBs - retencionIslrBs));
 
   // ── Descontar stock de un array de líneas ──
   const descontarStock = async (lineas: { producto_id?: string; item_id?: string; descripcion?: string; cantidad: number; tipo_item?: string }[]) => {

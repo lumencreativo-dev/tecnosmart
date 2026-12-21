@@ -26,8 +26,9 @@ import {
   Landmark,
 } from "lucide-react";
 
-import type { Cliente, LineaDetalle, ModoCotizacion, ResumenCotizacion } from "@/lib/types";
-import { generarNumeroCot, tempId, formatUSD } from "@/lib/utils";
+import type { Cliente, LineaDetalle, ModoCotizacion, ResumenCotizacion, OpcionesPDFCotizacion } from "@/lib/types";
+import { generarNumeroCot, tempId, formatUSD, round2 } from "@/lib/utils";
+import { OPCIONES_PDF_POR_DEFECTO } from "@/lib/pdf-plantillas";
 import { supabase } from "@/lib/supabase/client";
 
 import BuscadorProductos from "./BuscadorProductos";
@@ -35,6 +36,7 @@ import ServiciosPicker from "./ServiciosPicker";
 import TablaDetalle from "./TablaDetalle";
 import ResumenFinanciero from "./ResumenFinanciero";
 import ClientePicker from "./ClientePicker";
+import OpcionesPDFPanel from "./OpcionesPDFPanel";
 
 const DESCUENTO_UMBRAL = 500;
 
@@ -71,6 +73,7 @@ export default function CotizadorWizard() {
   const [moneda, setMoneda]                 = useState<"USD" | "VES">("USD");
   const [tasaBcv, setTasaBcv]               = useState<number>(0);
   const [cargandoTasa, setCargandoTasa]     = useState(false);
+  const [opcionesPDF, setOpcionesPDF]       = useState<OpcionesPDFCotizacion>(OPCIONES_PDF_POR_DEFECTO);
 
   // Recálculo dinámico de precios al cambiar entre Divisas y BCV
   const handleModoCotizacionChange = useCallback((nuevoModo: ModoCotizacion) => {
@@ -335,10 +338,17 @@ export default function CotizadorWizard() {
         // Retenciones fiscales
         if (cot.aplica_retenciones) {
           setAplicaRetenciones(true);
-          if (typeof cot.retencion_iva_pct === "number") setRetencionIvaPct(cot.retencion_iva_pct);
-          if (typeof cot.retencion_islr_pct === "number") {
+          if (typeof cot.retencion_iva_pct === "number" && cot.retencion_iva_pct > 0) {
+            setAplicaRetencionIva(true);
+            setRetencionIvaPct(cot.retencion_iva_pct);
+          } else {
+            setAplicaRetencionIva(false);
+          }
+          if (typeof cot.retencion_islr_pct === "number" && cot.retencion_islr_pct > 0) {
             setRetencionIslrPct(cot.retencion_islr_pct);
             setAplicaRetencionIslr(true);
+          } else {
+            setAplicaRetencionIslr(false);
           }
         }
 
@@ -428,18 +438,28 @@ export default function CotizadorWizard() {
 
   // ── Cálculos ──────────────────────────────────────────────
   const resumen = useMemo<ResumenCotizacion>(() => {
-    const subtotal      = lineas.reduce((s, l) => s + l.cantidad * l.precio_unitario, 0);
-    const baseImponible = Math.max(0, subtotal - descuento);
-    const ivaMonto      = aplicaIva ? baseImponible * (ivaPct / 100) : 0;
-    const total         = baseImponible + ivaMonto;
+    const subtotal      = round2(lineas.reduce((s, l) => s + l.cantidad * l.precio_unitario, 0));
+    const baseImponible = round2(Math.max(0, subtotal - descuento));
+    const ivaMonto      = aplicaIva ? round2(baseImponible * (ivaPct / 100)) : 0;
+    const total         = round2(baseImponible + ivaMonto);
+
+    // En Venezuela la retención de ISLR recae sobre servicios/mano de obra (Decreto 1.808 Art. 9).
+    // Si hay líneas de servicio diferenciadas, se calcula sobre la proporción de servicios; si no, sobre la base imponible.
+    const subtotalServicios = round2(
+      lineas
+        .filter((l) => l.tipo_item === "servicio")
+        .reduce((s, l) => s + l.cantidad * l.precio_unitario, 0)
+    );
+    const factorDescuento = subtotal > 0 ? baseImponible / subtotal : 1;
+    const baseIslr = subtotalServicios > 0 ? round2(subtotalServicios * factorDescuento) : baseImponible;
 
     const retencionIvaMonto = (aplicaRetenciones && aplicaRetencionIva && aplicaIva)
-      ? (ivaMonto * (retencionIvaPct / 100))
+      ? round2(ivaMonto * (retencionIvaPct / 100))
       : 0;
     const retencionIslrMonto = (aplicaRetenciones && aplicaRetencionIslr)
-      ? (baseImponible * (retencionIslrPct / 100))
+      ? round2(baseIslr * (retencionIslrPct / 100))
       : 0;
-    const totalNeto = Math.max(0, total - retencionIvaMonto - retencionIslrMonto);
+    const totalNeto = round2(Math.max(0, total - retencionIvaMonto - retencionIslrMonto));
 
     const aplicaEsquemaPago = incluirEsquemaPago && total > 0;
 
@@ -451,8 +471,8 @@ export default function CotizadorWizard() {
       ivaPct,
       ivaMonto,
       total,
-      anticipo:         aplicaEsquemaPago ? total * 0.7 : 0,
-      saldo:            aplicaEsquemaPago ? total * 0.3 : 0,
+      anticipo:         aplicaEsquemaPago ? round2(total * 0.7) : 0,
+      saldo:            aplicaEsquemaPago ? round2(total * 0.3) : 0,
       aplicaEsquemaPago,
       moneda,
       modoCotizacion,
@@ -712,6 +732,7 @@ export default function CotizadorWizard() {
           moneda,
           modoCotizacion,
           tasaBcv,
+          opcionesPDF,
         });
       }
 
@@ -1108,6 +1129,9 @@ export default function CotizadorWizard() {
               className="w-full border border-[var(--ts-border)] rounded-lg px-3 py-2.5 text-sm text-[var(--ts-text-primary)] placeholder-[#6e6e6e] focus:outline-none focus:ring-2 focus:ring-[#c9242b]/40 focus:border-[var(--ts-red)] resize-none"
             />
           </div>
+
+          {/* Panel desplegable de Estilos, Visibilidad BCV & Condiciones del PDF */}
+          <OpcionesPDFPanel opciones={opcionesPDF} onChange={setOpcionesPDF} />
 
           {/* Resumen financiero */}
           <ResumenFinanciero

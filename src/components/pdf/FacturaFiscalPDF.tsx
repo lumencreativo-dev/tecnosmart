@@ -169,7 +169,7 @@ export const FacturaFiscalDocument = ({
             {/* Dirección debajo del logo */}
             <Text style={S.companyData}>Av. Bolívar C/C c. Páez, Edif. Sta. Eduviges II, local-02</Text>
             <Text style={S.companyData}>Tinaquillo, Edo. Cojedes</Text>
-            <Text style={S.companyData}>Tel: 0412-2789273  ·  tecnosmartvzla@gmail.com</Text>
+            <Text style={S.companyData}>Tel: 0412-2789273  ·  contacto@somostecnosmart.com</Text>
           </View>
           <View style={S.headerRight}>
             <Text style={S.formaLibre}>FORMA LIBRE</Text>
