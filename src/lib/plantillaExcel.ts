@@ -158,7 +158,7 @@ export function generarWorkbookPlantilla(): XLSX.WorkBook {
     ["3. El 'codigo_sku' debe ser único para cada producto (ej: CS-C6N-2MP, RB750Gr3). No repetir."],
     ["4. La 'marca' y 'categoria' son OPCIONALES: si las dejas vacías, el sistema TecnoSmart las inferirá de forma inteligente por el SKU."],
     ["5. En 'precio_costo' ingresa únicamente números con punto decimal (ej: 45.50 o 12.00). NO coloques el símbolo $ ni Bs."],
-    ["6. 'precio_venta' (Divisas) y 'precio_bcv' (Oficial BCV) son OPCIONALES: si los dejas en 0 o vacíos, el sistema los calculará automáticamente con los márgenes globales (Divisas 28%, BCV 38%)."],
+    ["6. 'precio_venta' (Divisas) y 'precio_bcv' (Oficial BCV) son OPCIONALES: si los dejas en 0 o vacíos, el sistema los calculará automáticamente usando la configuración global de Markup sobre costo (por defecto: Divisas 45%, BCV 60%)."],
     ["7. En 'margen_bloqueado' coloca 'SI' si deseas proteger el margen individual de este producto contra ajustes masivos (Candado 🔒). De lo contrario, coloca 'NO'."],
     ["8. Si un producto no tiene precio o costo aún, déjalo en blanco o en 0. El sistema lo cargará con costo $0 para que no se pierda."],
     ["9. En 'stock' ingresa números enteros (ej: 10, 0, 50)."],

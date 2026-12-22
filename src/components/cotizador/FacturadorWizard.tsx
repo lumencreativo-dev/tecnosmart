@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 import {
-  Search, FileText, CheckCircle2, AlertCircle,
+  Search, FileText, CheckCircle2, AlertCircle, AlertTriangle,
   RefreshCw, ShoppingCart, Plus, Minus, Trash2,
   ArrowRight, Package, Building2, Info, GripVertical,
   ArrowUp, ArrowDown, Landmark, Coins, DollarSign,
@@ -11,6 +11,7 @@ import {
 import { supabase } from "@/lib/supabase/client";
 import { formatUSD, tempId, round2 } from "@/lib/utils";
 import { buscarProductos, cargarServicios } from "@/lib/supabase/servicios";
+import { calcularPrecios, DEFAULT_CONFIG_PRECIOS } from "@/lib/precios";
 import type { Producto, Cliente, ServicioManoObra, ModoCotizacion } from "@/lib/types";
 import ClientePicker from "@/components/cotizador/ClientePicker";
 
@@ -32,6 +33,7 @@ interface LineaVenta {
   tipo_item?: string;
   precio_divisas?: number;
   precio_bcv?: number;
+  stock_disponible?: number;
 }
 
 // ── Buscador inline de productos ──────────────────
@@ -77,11 +79,18 @@ function BuscadorInline({
       {show && resultados.length > 0 && (
         <ul className="absolute z-20 w-full mt-1 bg-[var(--ts-surface)] border border-[var(--ts-border)] rounded-lg shadow-lg max-h-60 overflow-y-auto">
           {resultados.map(p => {
+            const calculado = calcularPrecios(
+              p.precio_costo || 0,
+              DEFAULT_CONFIG_PRECIOS.markupDivisas,
+              DEFAULT_CONFIG_PRECIOS.descuentoTecnico,
+              DEFAULT_CONFIG_PRECIOS.markupBcv
+            );
+            const pDivisas = p.precio_venta && p.precio_venta > 0 ? p.precio_venta : calculado.precioVenta;
             const pBcv = p.precio_bcv && p.precio_bcv > 0
               ? p.precio_bcv
-              : (p.precio_costo > 0 ? Math.round((p.precio_costo / (1 - 0.38)) * 100) / 100 : Math.round(p.precio_venta * 1.15 * 100) / 100);
-            const pDivisas = p.precio_venta;
+              : (p.precio_costo > 0 ? calculado.precioBcv : Math.round(pDivisas * 1.10 * 100) / 100);
             const precioBase = tipoUtilidad === "BCV" ? pBcv : pDivisas;
+            const stockActual = p.stock ?? 0;
 
             return (
               <li key={p.id}>
@@ -91,7 +100,23 @@ function BuscadorInline({
                 >
                   <div>
                     <p className="text-sm font-medium text-[var(--ts-text-primary)]">{p.nombre}</p>
-                    <p className="text-xs text-[var(--ts-text-muted)]">SKU: {p.codigo_sku} · Stock: {p.stock ?? 0}</p>
+                    <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                      <span className="text-xs text-[var(--ts-text-muted)]">SKU: {p.codigo_sku}</span>
+                      {stockActual <= 0 ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 border border-red-500/30">
+                          <AlertTriangle className="w-2.5 h-2.5" />
+                          Sin stock ({stockActual})
+                        </span>
+                      ) : stockActual <= 3 ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                          Stock bajo: {stockActual}
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                          Stock: {stockActual}
+                        </span>
+                      )}
+                    </div>
                   </div>
                   <div className="flex flex-col items-end">
                     {moneda === "VES" ? (

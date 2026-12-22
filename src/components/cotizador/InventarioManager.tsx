@@ -10,6 +10,14 @@ import { supabase } from "@/lib/supabase/client";
 import { formatUSD } from "@/lib/utils";
 import { useUsuario } from "@/hooks/useUsuario";
 import { tienePermiso } from "@/lib/permissions";
+import {
+  calcularPrecios as calcularPreciosMotor,
+  cargarConfigPrecios,
+  guardarConfigPrecios,
+  deducirMarkup,
+  markupAUtilidad,
+  DEFAULT_CONFIG_PRECIOS,
+} from "@/lib/precios";
 
 // ─────────────────────────────────────────────────────────────
 // TIPOS Y CONSTANTES
@@ -18,17 +26,17 @@ export type TipoMargen = "utilidad" | "markup";
 
 export interface MargenConfig {
   tipo: TipoMargen;
-  porcentaje: number;           // Margen Divisas (Default: 28%)
-  porcentajeBcv: number;        // Margen BCV / Bolívares (Default: 38%)
+  porcentaje: number;           // Markup Divisas (Default: 45%)
+  porcentajeBcv: number;        // Markup BCV / Bolívares (Default: 60%)
   descuentoTecnicoPct: number;  // Default: 15%
 }
 
 export function calcularPrecios(
   costo: number,
-  tipoMargen: TipoMargen,
+  _tipoMargen: TipoMargen,
   porcentajeMargen: number,
-  descuentoTecnicoPct: number = 15,
-  porcentajeMargenBcv: number = 38
+  descuentoTecnicoPct: number = DEFAULT_CONFIG_PRECIOS.descuentoTecnico,
+  porcentajeMargenBcv: number = DEFAULT_CONFIG_PRECIOS.markupBcv
 ): {
   precioVenta: number;
   precioBcv: number;
@@ -37,55 +45,15 @@ export function calcularPrecios(
   margenRealPct: number;
   margenRealBcvPct: number;
 } {
-  if (costo <= 0) {
-    return {
-      precioVenta: 0,
-      precioBcv: 0,
-      precioTecnico: 0,
-      ganancia: 0,
-      margenRealPct: 0,
-      margenRealBcvPct: 0,
-    };
-  }
-
-  let precioVenta = 0;
-  let precioBcv = 0;
-
-  if (tipoMargen === "utilidad") {
-    // Margen de Utilidad sobre Precio de Venta: P = C / (1 - M)
-    const mDivisa = Math.min(Math.max(0, porcentajeMargen), 99) / 100;
-    precioVenta = costo / (1 - mDivisa);
-
-    const mBcv = Math.min(Math.max(0, porcentajeMargenBcv), 99) / 100;
-    precioBcv = costo / (1 - mBcv);
-  } else {
-    // Markup sobre Costo: P = C * (1 + M)
-    const mDivisa = Math.max(0, porcentajeMargen) / 100;
-    precioVenta = costo * (1 + mDivisa);
-
-    const mBcv = Math.max(0, porcentajeMargenBcv) / 100;
-    precioBcv = costo * (1 + mBcv);
-  }
-
-  precioVenta = Math.round(precioVenta * 100) / 100;
-  precioBcv = Math.round(precioBcv * 100) / 100;
-
-  // Garantizar que precioBcv mantenga cobertura respecto a precioVenta
-  if (precioBcv < precioVenta) {
-    precioBcv = Math.round(precioVenta * 1.10 * 100) / 100;
-  }
-
-  // Precio Técnico: descuento sobre precio de venta sin bajar del costo + 5%
-  let precioTecnico = Math.round(precioVenta * (1 - descuentoTecnicoPct / 100) * 100) / 100;
-  if (precioTecnico < costo) {
-    precioTecnico = Math.round(costo * 1.05 * 100) / 100;
-  }
-
-  const ganancia = Math.round((precioVenta - costo) * 100) / 100;
-  const margenRealPct = precioVenta > 0 ? Math.round(((precioVenta - costo) / precioVenta) * 1000) / 10 : 0;
-  const margenRealBcvPct = precioBcv > 0 ? Math.round(((precioBcv - costo) / precioBcv) * 1000) / 10 : 0;
-
-  return { precioVenta, precioBcv, precioTecnico, ganancia, margenRealPct, margenRealBcvPct };
+  const res = calcularPreciosMotor(costo, porcentajeMargen, descuentoTecnicoPct, porcentajeMargenBcv);
+  return {
+    precioVenta: res.precioVenta,
+    precioBcv: res.precioBcv,
+    precioTecnico: res.precioTecnico,
+    ganancia: res.ganancia,
+    margenRealPct: res.markupRealPct,
+    margenRealBcvPct: res.markupRealBcvPct,
+  };
 }
 
 const MARCAS_PREDETERMINADAS = [
@@ -195,12 +163,12 @@ export default function InventarioManager() {
   const [filtroMarca, setFiltroMarca] = useState("Todas");
   const [filtroStock, setFiltroStock] = useState<"todos" | "con_stock" | "sin_stock" | "stock_bajo">("todos");
 
-  // Motor de Márgenes Centralizado Global Bimoneda
+  // Motor de Márgenes Centralizado Global Bimoneda (Markup único)
   const [margenConfig, setMargenConfig] = useState<MargenConfig>({
-    tipo: "utilidad",
-    porcentaje: 28,     // Margen Divisas Efectivo (Default: 28%)
-    porcentajeBcv: 38,  // Margen Facturado formal en Bs / Tasa BCV (Default: 38%)
-    descuentoTecnicoPct: 15,
+    tipo: "markup",
+    porcentaje: DEFAULT_CONFIG_PRECIOS.markupDivisas,
+    porcentajeBcv: DEFAULT_CONFIG_PRECIOS.markupBcv,
+    descuentoTecnicoPct: DEFAULT_CONFIG_PRECIOS.descuentoTecnico,
   });
 
   // Edición Rápida Inline
@@ -235,7 +203,7 @@ export default function InventarioManager() {
     precio_tecnico: 0,
     stock: 0,
     margen_bloqueado: false,
-    margen_individual: 28,
+    margen_individual: DEFAULT_CONFIG_PRECIOS.markupDivisas,
   });
 
   const cargarProductos = async () => {
@@ -252,6 +220,14 @@ export default function InventarioManager() {
 
   useEffect(() => {
     cargarProductos();
+    cargarConfigPrecios().then((cfg) => {
+      setMargenConfig({
+        tipo: "markup",
+        porcentaje: cfg.markupDivisas,
+        porcentajeBcv: cfg.markupBcv,
+        descuentoTecnicoPct: cfg.descuentoTecnico,
+      });
+    });
   }, []);
 
   // Extraer categorías y marcas únicas combinadas para filtros y modal
@@ -430,7 +406,7 @@ export default function InventarioManager() {
     }
 
     const nuevoMargenCalculado = pv > 0 && costoActual > 0
-      ? Math.round(((pv - costoActual) / pv) * 100)
+      ? deducirMarkup(pv, costoActual)
       : 0;
 
     // Si aún no tenía precio BCV establecido o necesita valor sugerido
@@ -474,7 +450,7 @@ export default function InventarioManager() {
     const margenActual = dirty?.margen_individual !== undefined
       ? dirty.margen_individual
       : (pvActual > 0 && costoActual > 0
-          ? Math.round(((pvActual - costoActual) / pvActual) * 100)
+          ? deducirMarkup(pvActual, costoActual)
           : margenConfig.porcentaje);
 
     setEditedRows(prev => ({
@@ -623,8 +599,13 @@ export default function InventarioManager() {
     descuentoTecnicoPct: number,
     porcentajeBcv: number = margenConfig.porcentajeBcv
   ) => {
-    setMargenConfig({ tipo, porcentaje, porcentajeBcv, descuentoTecnicoPct });
-    recalcularPreciosEnVista(tipo, porcentaje, porcentajeBcv, descuentoTecnicoPct);
+    setMargenConfig({ tipo: "markup", porcentaje, porcentajeBcv, descuentoTecnicoPct });
+    recalcularPreciosEnVista("markup", porcentaje, porcentajeBcv, descuentoTecnicoPct);
+    guardarConfigPrecios({
+      markupDivisas: porcentaje,
+      markupBcv: porcentajeBcv,
+      descuentoTecnico: descuentoTecnicoPct,
+    });
   };
 
   // Aplicar margen masivo directamente a la BD (respetando los productos con candado 🔒)
@@ -896,29 +877,11 @@ export default function InventarioManager() {
             </div>
 
             {/* Switch Utilidad vs Markup */}
-            <div className="flex items-center bg-[var(--ts-surface-2)] p-1 rounded-2xl border border-[var(--ts-border)]">
-              <button
-                type="button"
-                onClick={() => aplicarNuevoMargen("utilidad", margenConfig.porcentaje, margenConfig.descuentoTecnicoPct, margenConfig.porcentajeBcv)}
-                className={`px-3 py-1 rounded-xl text-xs font-bold transition-all ${
-                  margenConfig.tipo === "utilidad"
-                    ? "bg-[var(--ts-red)] text-white shadow-sm"
-                    : "text-[var(--ts-text-muted)] hover:text-white"
-                }`}
-              >
-                Margen Utilidad (Venta)
-              </button>
-              <button
-                type="button"
-                onClick={() => aplicarNuevoMargen("markup", margenConfig.porcentaje, margenConfig.descuentoTecnicoPct, margenConfig.porcentajeBcv)}
-                className={`px-3 py-1 rounded-xl text-xs font-bold transition-all ${
-                  margenConfig.tipo === "markup"
-                    ? "bg-[var(--ts-red)] text-white shadow-sm"
-                    : "text-[var(--ts-text-muted)] hover:text-white"
-                }`}
-              >
-                Markup (Costo)
-              </button>
+            <div className="flex items-center gap-2 bg-[var(--ts-surface-2)] px-3 py-1.5 rounded-2xl border border-[var(--ts-border)]">
+              <span className="text-xs font-bold text-emerald-400">Markup (Sobre Costo)</span>
+              <span className="text-[11px] text-[var(--ts-text-muted)]">
+                · Equiv. {markupAUtilidad(margenConfig.porcentaje)}% utilidad
+              </span>
             </div>
           </div>
         </div>
@@ -960,7 +923,7 @@ export default function InventarioManager() {
 
             <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
               <span className="text-[9px] font-bold text-[var(--ts-text-muted)] uppercase tracking-wider">Presets:</span>
-              {[20, 25, 28, 30, 35].map((pct) => (
+              {[30, 35, 40, 45, 50].map((pct) => (
                 <button
                   key={pct}
                   type="button"
@@ -971,7 +934,7 @@ export default function InventarioManager() {
                       : "bg-[#18181b] text-[var(--ts-text-muted)] border-[var(--ts-border)] hover:text-white"
                   }`}
                 >
-                  {pct}% {pct === 28 ? "★" : ""}
+                  {pct}% {pct === 45 ? "★" : ""}
                 </button>
               ))}
             </div>

@@ -13,6 +13,11 @@ import { formatUSD } from "@/lib/utils";
 import ProtectedView from "@/components/cotizador/ProtectedView";
 import { inferirMarcaPorSKU } from "@/lib/skuMatcher";
 import {
+  calcularPrecios as calcularPreciosMotor,
+  cargarConfigPrecios,
+  DEFAULT_CONFIG_PRECIOS,
+} from "@/lib/precios";
+import {
   descargarPlantillaExcel,
   descargarPlantillaCSV,
   exportarProductosAExcel,
@@ -165,14 +170,14 @@ function parsearNumeroMoneda(str: string): number | null {
 }
 
 // ─────────────────────────────────────────────────────────────
-// MOTOR DE MÁRGENES MATEMÁTICO
+// MOTOR DE MÁRGENES MATEMÁTICO (Delegado al motor único)
 // ─────────────────────────────────────────────────────────────
 function calcularPrecios(
   costo: number,
-  tipoMargen: TipoMargen,
+  _tipoMargen: TipoMargen,
   porcentajeMargen: number,
-  descuentoTecnicoPct: number = 15,
-  porcentajeMargenBcv: number = 38
+  descuentoTecnicoPct: number = DEFAULT_CONFIG_PRECIOS.descuentoTecnico,
+  porcentajeMargenBcv: number = DEFAULT_CONFIG_PRECIOS.markupBcv
 ): {
   precioVenta: number;
   precioBcv: number;
@@ -180,42 +185,14 @@ function calcularPrecios(
   ganancia: number;
   margenRealPct: number;
 } {
-  if (costo <= 0) {
-    return { precioVenta: 0, precioBcv: 0, precioTecnico: 0, ganancia: 0, margenRealPct: 0 };
-  }
-
-  let precioVenta = 0;
-  let precioBcv = 0;
-
-  if (tipoMargen === "utilidad") {
-    // Margen de Utilidad sobre Precio de Venta: P = C / (1 - M)
-    const m = Math.min(Math.max(0, porcentajeMargen), 99) / 100;
-    precioVenta = costo / (1 - m);
-
-    const mBcv = Math.min(Math.max(0, porcentajeMargenBcv), 99) / 100;
-    precioBcv = costo / (1 - mBcv);
-  } else {
-    // Markup sobre Costo: P = C * (1 + M)
-    const m = Math.max(0, porcentajeMargen) / 100;
-    precioVenta = costo * (1 + m);
-
-    const mBcv = Math.max(0, porcentajeMargenBcv) / 100;
-    precioBcv = costo * (1 + mBcv);
-  }
-
-  precioVenta = Math.round(precioVenta * 100) / 100;
-  precioBcv = Math.round(precioBcv * 100) / 100;
-
-  // Precio Técnico: descuento sobre precio de venta sin bajar del costo + 5%
-  let precioTecnico = Math.round(precioVenta * (1 - descuentoTecnicoPct / 100) * 100) / 100;
-  if (precioTecnico < costo) {
-    precioTecnico = Math.round(costo * 1.05 * 100) / 100;
-  }
-
-  const ganancia = Math.round((precioVenta - costo) * 100) / 100;
-  const margenRealPct = precioVenta > 0 ? Math.round(((precioVenta - costo) / precioVenta) * 1000) / 10 : 0;
-
-  return { precioVenta, precioBcv, precioTecnico, ganancia, margenRealPct };
+  const res = calcularPreciosMotor(costo, porcentajeMargen, descuentoTecnicoPct, porcentajeMargenBcv);
+  return {
+    precioVenta: res.precioVenta,
+    precioBcv: res.precioBcv,
+    precioTecnico: res.precioTecnico,
+    ganancia: res.ganancia,
+    margenRealPct: res.markupRealPct,
+  };
 }
 
 // ─────────────────────────────────────────────────────────────

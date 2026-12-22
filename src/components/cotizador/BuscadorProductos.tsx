@@ -1,10 +1,16 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Search, Plus, X } from "lucide-react";
+import { Search, Plus, X, AlertTriangle } from "lucide-react";
 import type { LineaDetalle, ModoCotizacion, Producto } from "@/lib/types";
 import { tempId } from "@/lib/utils";
 import { buscarProductos } from "@/lib/supabase/servicios";
+import {
+  calcularPrecios,
+  cargarConfigPrecios,
+  DEFAULT_CONFIG_PRECIOS,
+  type ConfigPrecios,
+} from "@/lib/precios";
 
 interface Props {
   onAdd: (linea: LineaDetalle) => void;
@@ -27,23 +33,35 @@ export default function BuscadorProductos({
   const [resultados, setResultados] = useState<Producto[]>([]);
   const [loading, setLoading] = useState(false);
   const [showList, setShowList] = useState(false);
+  const [configPrecios, setConfigPrecios] = useState<ConfigPrecios>(DEFAULT_CONFIG_PRECIOS);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    cargarConfigPrecios().then(setConfigPrecios);
+  }, []);
 
   const esModoBCV = modoCotizacion === "USD_BCV" || modoCotizacion === "VES" || moneda === "VES";
 
   const getPreciosProducto = (p: Producto) => {
-    // 1. Precio Divisas base (utilidad habitual)
+    const calculado = calcularPrecios(
+      p.precio_costo || 0,
+      configPrecios.markupDivisas,
+      descuentoTecnico || configPrecios.descuentoTecnico,
+      configPrecios.markupBcv
+    );
+
+    // 1. Precio Divisas base
     const pDivisas = p.precio_venta && p.precio_venta > 0
       ? p.precio_venta
-      : (p.precio_costo > 0 ? Math.round((p.precio_costo / (1 - 0.28)) * 100) / 100 : 0);
+      : calculado.precioVenta;
 
-    // 2. Precio BCV base (utilidad alta para operaciones en Bs / Facturación oficial)
+    // 2. Precio BCV base
     let pBcv = p.precio_bcv && p.precio_bcv > 0 ? p.precio_bcv : 0;
     if (!pBcv && p.precio_costo > 0) {
-      pBcv = Math.round((p.precio_costo / (1 - 0.38)) * 100) / 100;
+      pBcv = calculado.precioBcv;
     }
     if (!pBcv && pDivisas > 0) {
-      pBcv = Math.round(pDivisas * 1.15 * 100) / 100;
+      pBcv = Math.round(pDivisas * 1.10 * 100) / 100;
     }
 
     const precioBase = esModoBCV ? pBcv : pDivisas;
@@ -142,9 +160,25 @@ export default function BuscadorProductos({
                 >
                   <div>
                     <p className="text-sm font-medium text-[var(--ts-text-primary)]">{p.nombre}</p>
-                    <p className="text-xs text-[var(--ts-text-muted)]">
-                      SKU: {p.codigo_sku} · {p.marca}
-                    </p>
+                    <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                      <span className="text-xs text-[var(--ts-text-muted)]">
+                        SKU: {p.codigo_sku} · {p.marca}
+                      </span>
+                      {(p.stock ?? 0) <= 0 ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 border border-red-500/30">
+                          <AlertTriangle className="w-2.5 h-2.5" />
+                          Sin stock ({p.stock ?? 0})
+                        </span>
+                      ) : (p.stock ?? 0) <= 3 ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                          Stock bajo: {p.stock}
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                          Stock: {p.stock}
+                        </span>
+                      )}
+                    </div>
                   </div>
                   <div className="flex items-center gap-3">
                     <div className="flex flex-col items-end">
