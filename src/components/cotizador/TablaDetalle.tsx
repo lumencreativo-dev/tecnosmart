@@ -242,7 +242,8 @@ export default function TablaDetalle({
                       type="number"
                       min={0}
                       step={0.5}
-                      value={l.precio_unitario}
+                      value={l.precio_unitario === 0 ? "" : l.precio_unitario}
+                      placeholder="0.00"
                       onChange={(e) => onUpdatePrecio(l.id, parseFloat(e.target.value) || 0)}
                       className="w-20 text-right border border-[var(--ts-border)] rounded px-2 py-0.5 text-xs focus:outline-none focus:ring-1 focus:ring-[#c9242b]"
                     />

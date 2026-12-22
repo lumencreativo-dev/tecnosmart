@@ -226,7 +226,8 @@ export default function ResumenFinanciero({
               min={0}
               max={resumen.subtotal}
               step={5}
-              value={descuento}
+              value={descuento === 0 ? "" : descuento}
+              placeholder="0"
               onChange={(e) => onDescuentoChange(parseFloat(e.target.value) || 0)}
               className="w-20 text-right border border-[var(--ts-border)] rounded px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-[#c9242b]/40 bg-[var(--ts-surface)]"
             />

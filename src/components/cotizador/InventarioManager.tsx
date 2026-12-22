@@ -193,6 +193,7 @@ export default function InventarioManager() {
   // Filtros
   const [filtroCategoria, setFiltroCategoria] = useState("Todas");
   const [filtroMarca, setFiltroMarca] = useState("Todas");
+  const [filtroStock, setFiltroStock] = useState<"todos" | "con_stock" | "sin_stock" | "stock_bajo">("todos");
 
   // Motor de Márgenes Centralizado Global Bimoneda
   const [margenConfig, setMargenConfig] = useState<MargenConfig>({
@@ -286,9 +287,16 @@ export default function InventarioManager() {
         p.codigo_sku?.toLowerCase().includes(query.toLowerCase());
       const matchCat = filtroCategoria === "Todas" || p.categoria === filtroCategoria;
       const matchMarca = filtroMarca === "Todas" || p.marca === filtroMarca;
-      return matchQuery && matchCat && matchMarca;
+
+      const stockActual = editedRows[p.id]?.stock !== undefined ? (editedRows[p.id]?.stock || 0) : (p.stock || 0);
+      let matchStock = true;
+      if (filtroStock === "con_stock") matchStock = stockActual > 0;
+      else if (filtroStock === "sin_stock") matchStock = stockActual <= 0;
+      else if (filtroStock === "stock_bajo") matchStock = stockActual > 0 && stockActual <= 3;
+
+      return matchQuery && matchCat && matchMarca && matchStock;
     });
-  }, [productos, query, filtroCategoria, filtroMarca]);
+  }, [productos, query, filtroCategoria, filtroMarca, filtroStock, editedRows]);
 
   // Estadísticas rápidas
   const totalProductos = productos.length;
@@ -297,6 +305,10 @@ export default function InventarioManager() {
     return stockActual > 0;
   }).length;
   const sinStock = totalProductos - conStock;
+  const stockBajo = productos.filter(p => {
+    const stockActual = editedRows[p.id]?.stock !== undefined ? (editedRows[p.id]?.stock || 0) : (p.stock || 0);
+    return stockActual > 0 && stockActual <= 3;
+  }).length;
 
   const numCambiosPendientes = Object.keys(editedRows).length;
 
@@ -1131,6 +1143,54 @@ export default function InventarioManager() {
             <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3 h-3 text-[var(--ts-text-muted)] pointer-events-none" />
           </div>
 
+          {/* Filtro Rápido de Disponibilidad / Stock */}
+          <div className="flex items-center gap-1 bg-[var(--ts-surface-2)] p-1 rounded-xl border border-[var(--ts-border)]">
+            <button
+              type="button"
+              onClick={() => setFiltroStock("todos")}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                filtroStock === "todos"
+                  ? "bg-[var(--ts-surface)] text-white shadow-sm"
+                  : "text-[var(--ts-text-muted)] hover:text-white"
+              }`}
+            >
+              Todos ({totalProductos})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFiltroStock("con_stock")}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                filtroStock === "con_stock"
+                  ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 shadow-sm"
+                  : "text-[var(--ts-text-muted)] hover:text-emerald-400"
+              }`}
+            >
+              ✓ Con Stock ({conStock})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFiltroStock("stock_bajo")}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                filtroStock === "stock_bajo"
+                  ? "bg-amber-500/20 text-amber-400 border border-amber-500/30 shadow-sm"
+                  : "text-[var(--ts-text-muted)] hover:text-amber-400"
+              }`}
+            >
+              ⚠ Stock Bajo ({stockBajo})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFiltroStock("sin_stock")}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                filtroStock === "sin_stock"
+                  ? "bg-red-500/20 text-red-400 border border-red-500/30 shadow-sm"
+                  : "text-[var(--ts-text-muted)] hover:text-red-400"
+              }`}
+            >
+              ✕ Sin Stock ({sinStock})
+            </button>
+          </div>
+
           <span className="text-[11px] text-[var(--ts-text-muted)] ml-auto font-medium">
             Mostrando {productosFiltrados.length} producto{productosFiltrados.length !== 1 ? "s" : ""}
           </span>
@@ -1436,7 +1496,8 @@ export default function InventarioManager() {
                             <input
                               type="number"
                               min="0"
-                              value={stockVal}
+                              value={stockVal === 0 ? "" : stockVal}
+                              placeholder="0"
                               onChange={(e) => handleStockChange(p, e.target.value)}
                               className="w-12 px-1.5 py-0.5 bg-[#18181b] border border-[var(--ts-border)] rounded-lg text-xs font-mono font-bold text-center text-white focus:outline-none focus:border-[var(--ts-red)]"
                               title="Cantidad en Stock"
@@ -1817,7 +1878,8 @@ export default function InventarioManager() {
                       type="number"
                       step="0.01"
                       min="0"
-                      value={form.precio_venta}
+                      value={form.precio_venta === 0 ? "" : form.precio_venta}
+                      placeholder="0.00"
                       onChange={(e) => {
                         const pv = parseFloat(e.target.value) || 0;
                         let pt = Math.round(pv * (1 - margenConfig.descuentoTecnicoPct / 100) * 100) / 100;
@@ -1844,7 +1906,8 @@ export default function InventarioManager() {
                       type="number"
                       step="0.01"
                       min="0"
-                      value={form.precio_bcv}
+                      value={form.precio_bcv === 0 ? "" : form.precio_bcv}
+                      placeholder="0.00"
                       onChange={(e) => setForm({ ...form, precio_bcv: parseFloat(e.target.value) || 0 })}
                       className="w-full pl-7 pr-3 py-2 bg-[var(--ts-surface-2)] border border-cyan-500/30 text-cyan-300 rounded-xl text-xs font-mono font-bold focus:outline-none focus:border-cyan-500"
                     />
@@ -1866,7 +1929,8 @@ export default function InventarioManager() {
                       type="number"
                       step="0.01"
                       min="0"
-                      value={form.precio_tecnico}
+                      value={form.precio_tecnico === 0 ? "" : form.precio_tecnico}
+                      placeholder="0.00"
                       onChange={(e) => setForm({ ...form, precio_tecnico: parseFloat(e.target.value) || 0 })}
                       className="w-full pl-7 pr-3 py-2 bg-[var(--ts-surface-2)] border border-[var(--ts-border)] text-gray-200 rounded-xl text-xs font-mono font-bold focus:outline-none focus:border-[var(--ts-red)]"
                     />
@@ -1883,7 +1947,8 @@ export default function InventarioManager() {
                     required
                     type="number"
                     min="0"
-                    value={form.stock}
+                    value={form.stock === 0 ? "" : form.stock}
+                    placeholder="0"
                     onChange={(e) => setForm({ ...form, stock: parseInt(e.target.value) || 0 })}
                     className="w-full px-3 py-2 bg-[var(--ts-surface-2)] border border-[var(--ts-border)] text-white rounded-xl text-xs font-mono font-bold text-center focus:outline-none focus:border-[var(--ts-red)]"
                   />
