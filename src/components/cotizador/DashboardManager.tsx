@@ -11,9 +11,25 @@ import {
   Compass, Radio, Flame, Pencil
 } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
-import { formatUSD, formatFecha } from "@/lib/utils";
+import { formatUSD, formatFecha, parseLocalDate } from "@/lib/utils";
+
+const ESTADO_OT_LABELS: Record<string, string> = {
+  pendiente: "Pendiente",
+  programado: "Programado",
+  inspeccion: "En Inspección",
+  en_ejecucion: "En Ejecución",
+  pausado: "Pausado",
+  completado: "Completado",
+  cancelado: "Cancelado",
+};
+
+const formatEstadoOT = (est?: string | null) => {
+  if (!est) return "Pendiente";
+  return ESTADO_OT_LABELS[est] || est;
+};
 import { useUsuario } from "@/hooks/useUsuario";
 import { tienePermiso } from "@/lib/permissions";
+import { puedeVerMision, getTipoMisionConfig, formatDireccionCorta, formatNombreCliente } from "@/lib/misiones";
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer
 } from "recharts";
@@ -201,6 +217,11 @@ export default function DashboardManager() {
   const puedeVerMRR = esSuperAdmin || esGerente || esAdminFinanzas || tienePermiso(permisosUsuario, "dashboard.mrr") || tienePermiso(permisosUsuario, "finanzas.cajas");
   const puedeVerTasas = esSuperAdmin || esGerente || esVendedor || esAdminFinanzas || esTecnicoAliado || tienePermiso(permisosUsuario, "dashboard.tasas");
   const puedeConfigurar = esSuperAdmin || esGerente || tienePermiso(permisosUsuario, "administracion.configuracion");
+  const puedeVerTodasMisiones =
+    esSuperAdmin ||
+    esGerente ||
+    esAdminFinanzas ||
+    tienePermiso(permisosUsuario, "proyectos.ver_todas");
 
   // Filtros o widgets activos personalizables (guardados en localStorage)
   const [widgetsVisibles, setWidgetsVisibles] = useState<Record<string, boolean>>({
@@ -252,6 +273,24 @@ export default function DashboardManager() {
   const [ordenesTrabajo, setOrdenesTrabajo] = useState<any[]>([]);
   const [productosCriticos, setProductosCriticos] = useState<any[]>([]);
   const [productosTopVenta, setProductosTopVenta] = useState<any[]>([]);
+  const [seguimientosContactados, setSeguimientosContactados] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("ts_seguimientos_contactados");
+      if (saved) setSeguimientosContactados(JSON.parse(saved));
+    } catch {}
+  }, []);
+
+  const marcarSeguimientoContactado = (cotId: string) => {
+    setSeguimientosContactados((prev) => {
+      const next = { ...prev, [cotId]: true };
+      try {
+        localStorage.setItem("ts_seguimientos_contactados", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
   const [config, setConfig] = useState<any>({});
   const [tasas, setTasas] = useState<any>(null);
 
@@ -339,11 +378,16 @@ export default function DashboardManager() {
           const mapaCli: Record<string, any> = {};
           (cliData || []).forEach(c => { mapaCli[c.id] = c; });
 
-          const otEnriquecidas = otData.map(ot => ({
-            ...ot,
-            tecnico_lider_nombre: ot.tecnico_lider_id ? mapaPerf[ot.tecnico_lider_id] || "No asignado" : "Sin asignar",
-            cliente_obj: ot.cliente_id ? mapaCli[ot.cliente_id] : null,
-          }));
+          const otEnriquecidas = otData.map(ot => {
+            const ayudantesIds: string[] = Array.isArray(ot.ayudantes) ? ot.ayudantes : [];
+            const ayudantesNombres = ayudantesIds.map(id => mapaPerf[id]).filter(Boolean);
+            return {
+              ...ot,
+              tecnico_lider_nombre: ot.tecnico_lider_id ? mapaPerf[ot.tecnico_lider_id] || "No asignado" : "Sin asignar",
+              ayudantes_nombres: ayudantesNombres,
+              cliente_obj: ot.cliente_id ? mapaCli[ot.cliente_id] : null,
+            };
+          });
           setOrdenesTrabajo(otEnriquecidas);
         }
       } catch (e) {
@@ -527,24 +571,94 @@ export default function DashboardManager() {
     return totalUsd / facturas.length;
   }, [facturas]);
 
-  // ── RECORDATORIOS DE SEGUIMIENTO (5 y 15 Días) ──
+  // ── RECORDATORIOS DE SEGUIMIENTO (Ventana 5 a 14 Días y >= 15 Días) ──
   const recordatorios = useMemo(() => {
     const ahora = Date.now();
     const diaMs = 24 * 60 * 60 * 1000;
     const seguimientos: any[] = [];
 
     cotizaciones.forEach(c => {
-      if (c.estado === "enviada") {
+      if (c.estado === "enviada" && !seguimientosContactados[c.id]) {
         const diasTranscurridos = Math.floor((ahora - new Date(c.created_at).getTime()) / diaMs);
-        if (diasTranscurridos === 5) {
-          seguimientos.push({ ...c, tipo: "seguimiento_5d", mensaje: "Llamar para confirmar recepción" });
+        if (diasTranscurridos >= 5 && diasTranscurridos <= 14) {
+          seguimientos.push({
+            ...c,
+            diasTranscurridos,
+            tipo: "seguimiento_5d",
+            mensaje: `Seguimiento comercial (${diasTranscurridos} días)`,
+          });
         } else if (diasTranscurridos >= 15) {
-          seguimientos.push({ ...c, tipo: "seguimiento_15d", mensaje: "Cotización próxima a vencer" });
+          seguimientos.push({
+            ...c,
+            diasTranscurridos,
+            tipo: "seguimiento_15d",
+            mensaje: `Cotización por vencer (${diasTranscurridos} días)`,
+          });
         }
       }
     });
     return seguimientos;
-  }, [cotizaciones]);
+  }, [cotizaciones, seguimientosContactados]);
+
+  // ── FRANJA "HOY": Misiones de hoy/mañana por cuadrilla, sin asignar y atrasadas ──
+  const franjaHoyData = useMemo(() => {
+    const hoyInicio = new Date();
+    hoyInicio.setHours(0, 0, 0, 0);
+    const mananaFin = new Date(hoyInicio);
+    mananaFin.setDate(hoyInicio.getDate() + 1);
+    mananaFin.setHours(23, 59, 59, 999);
+
+    const activas = ordenesTrabajo.filter(
+      (ot) =>
+        !ot.eliminada &&
+        ot.estado !== "completado" &&
+        ot.estado !== "cancelado" &&
+        puedeVerMision(ot, usuario?.id, puedeVerTodasMisiones)
+    );
+
+    const misionesHoyManana: any[] = [];
+    const misionesSinAsignar: any[] = [];
+    const misionesAtrasadas: any[] = [];
+
+    activas.forEach((ot) => {
+      const fechaRaw = ot.fecha_ejecucion || ot.fecha_visita;
+      const f = fechaRaw ? new Date(fechaRaw) : null;
+      const esValida = f && !isNaN(f.getTime());
+
+      if (!ot.tecnico_lider_id) {
+        misionesSinAsignar.push(ot);
+      }
+
+      if (esValida) {
+        if (f < hoyInicio) {
+          misionesAtrasadas.push(ot);
+        } else if (f <= mananaFin) {
+          misionesHoyManana.push(ot);
+        }
+      }
+    });
+
+    // Agrupar misiones de hoy y mañana por cuadrilla (líder + ayudantes)
+    const porCuadrilla: Record<string, { cuadrilla: string; items: any[] }> = {};
+    misionesHoyManana.forEach((ot) => {
+      const lider = ot.tecnico_lider_nombre || "Sin asignar";
+      const ayudantes = ot.ayudantes_nombres && ot.ayudantes_nombres.length > 0
+        ? ` + ${ot.ayudantes_nombres.join(", ")}`
+        : "";
+      const key = `${lider}${ayudantes}`;
+      if (!porCuadrilla[key]) {
+        porCuadrilla[key] = { cuadrilla: key, items: [] };
+      }
+      porCuadrilla[key].items.push(ot);
+    });
+
+    return {
+      gruposCuadrilla: Object.values(porCuadrilla),
+      misionesHoyManana,
+      misionesSinAsignar,
+      misionesAtrasadas,
+    };
+  }, [ordenesTrabajo, usuario?.id, puedeVerTodasMisiones]);
 
   // ── SUSCRIPCIONES (MRR & Próximos Pagos) ──
   const { mrr, pagosProximos } = useMemo(() => {
@@ -645,14 +759,8 @@ export default function DashboardManager() {
 
   // ── FILTRO DE ÓRDENES TÉCNICAS ASIGNADAS AL USUARIO ACTIVO ──
   const ordenesUsuarioTecnico = useMemo(() => {
-    if (esSuperAdmin || esGerente) return ordenesTrabajo;
-    if (!usuario?.id) return [];
-    return ordenesTrabajo.filter(ot => 
-      ot.tecnico_lider_id === usuario.id || 
-      (Array.isArray(ot.ayudantes) && ot.ayudantes.includes(usuario.id)) ||
-      ot.creado_por === usuario.id
-    );
-  }, [ordenesTrabajo, usuario, esSuperAdmin, esGerente]);
+    return ordenesTrabajo.filter(ot => puedeVerMision(ot, usuario?.id, puedeVerTodasMisiones));
+  }, [ordenesTrabajo, usuario?.id, puedeVerTodasMisiones]);
 
   // ── FILTRO DE PROYECTOS PROPIOS DEL TÉCNICO ALIADO ──
   const cotizacionesAliado = useMemo(() => {
@@ -768,6 +876,217 @@ export default function DashboardManager() {
           )}
         </div>
       </div>
+
+      {/* ── FRANJA "HOY" (RESUMEN OPERATIVO DIARIO) ── */}
+      {!esTecnicoAliado && (
+        <div className="ts-surface ts-radius border ts-border p-4 sm:p-5 shadow-xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[var(--ts-border)] pb-3">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-[var(--ts-red)]/15 text-[var(--ts-red)] flex items-center justify-center shrink-0">
+                <Compass className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-black ts-text uppercase tracking-wide">
+                  Hoy en TecnoSmart
+                </h2>
+                <p className="text-[11px] ts-text-muted">
+                  Misiones de hoy/mañana por cuadrilla, alertas de seguimiento y cobros vencidos
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+              <span className="px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-500 border border-amber-500/25">
+                {franjaHoyData.misionesHoyManana.length} Hoy/Mañana
+              </span>
+              {franjaHoyData.misionesSinAsignar.length > 0 && (
+                <span className="px-2.5 py-1 rounded-full bg-orange-500/15 text-orange-400 border border-orange-500/25">
+                  {franjaHoyData.misionesSinAsignar.length} Sin asignar
+                </span>
+              )}
+              {franjaHoyData.misionesAtrasadas.length > 0 && (
+                <span className="px-2.5 py-1 rounded-full bg-red-500/15 text-red-400 border border-red-500/30">
+                  {franjaHoyData.misionesAtrasadas.length} Atrasadas
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {/* Columna 1-2: Misiones Hoy y Mañana agrupadas por cuadrilla */}
+            <div className="lg:col-span-2 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-black uppercase tracking-wider ts-text-muted flex items-center gap-1.5">
+                  <HardHat className="w-3.5 h-3.5 text-[var(--ts-red)]" /> Misiones Hoy & Mañana por Cuadrilla
+                </span>
+                <Link href="/ordenes" className="text-[11px] font-bold text-[var(--ts-red)] hover:underline">
+                  Ver todas →
+                </Link>
+              </div>
+
+              {franjaHoyData.gruposCuadrilla.length === 0 ? (
+                <div className="p-4 rounded-xl bg-[var(--ts-surface-2)] border border-[var(--ts-border)] text-xs ts-text-muted">
+                  No hay misiones programadas para hoy ni mañana.
+                  {franjaHoyData.misionesAtrasadas.length > 0 && (
+                    <span className="text-red-400 font-bold ml-1">
+                      Tienes {franjaHoyData.misionesAtrasadas.length} misión(es) atrasada(s) por revisar.
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {franjaHoyData.gruposCuadrilla.map((grupo) => (
+                    <div key={grupo.cuadrilla} className="p-3 rounded-xl bg-[var(--ts-surface-2)] border border-[var(--ts-border)] space-y-2">
+                      <div className="flex items-center justify-between text-xs font-black text-white">
+                        <span className="flex items-center gap-1.5">
+                          <HardHat className="w-3.5 h-3.5 text-amber-400" />
+                          {grupo.cuadrilla}
+                        </span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[var(--ts-surface)] border border-[var(--ts-border)] ts-text-muted">
+                          {grupo.items.length} misión{grupo.items.length !== 1 ? "es" : ""}
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {grupo.items.map((ot) => {
+                          const fechaRaw = ot.fecha_ejecucion || ot.fecha_visita;
+                          const f = fechaRaw ? new Date(fechaRaw) : null;
+                          const horaTxt = f && !isNaN(f.getTime()) && (fechaRaw.includes("T") || f.getHours() !== 0)
+                            ? f.toLocaleTimeString("es-VE", { hour: "2-digit", minute: "2-digit", hour12: true })
+                            : "Por definir";
+                          const clienteNom = formatNombreCliente(ot.cliente_obj?.empresa, ot.cliente_obj?.contacto);
+                          const zona = formatDireccionCorta(ot.direccion_obra || ot.cliente_obj?.direccion).texto || "Sin zona";
+                          const tipoCfg = getTipoMisionConfig(ot.tipo_mision);
+                          return (
+                            <Link
+                              key={ot.id}
+                              href={`/ordenes?id=${ot.id}`}
+                              className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 p-2 rounded-lg bg-[var(--ts-surface)] hover:border-[var(--ts-red)]/50 border border-[var(--ts-border)] text-xs transition-colors"
+                            >
+                              <div className="min-w-0 flex items-center flex-wrap gap-1.5">
+                                <span className="font-mono font-bold text-[var(--ts-red)]">{ot.numero || "Misión"}</span>
+                                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full border ${tipoCfg.badgeClass}`}>
+                                  {tipoCfg.emoji} {tipoCfg.label}
+                                </span>
+                                <span className="font-bold ts-text">{clienteNom}</span>
+                                <span className="text-[11px] ts-text-muted">· {zona}</span>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0 text-[11px]">
+                                <span className="font-semibold text-amber-400">{horaTxt}</span>
+                                <span className="px-2 py-0.5 rounded-full bg-white/5 text-[var(--ts-text-muted)] font-bold">
+                                  {formatEstadoOT(ot.estado)}
+                                </span>
+                              </div>
+                            </Link>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {franjaHoyData.misionesSinAsignar.length > 0 && (
+                <div className="p-3 rounded-xl bg-orange-500/10 border border-orange-500/25 flex items-center justify-between gap-2">
+                  <div className="text-xs">
+                    <span className="font-black text-orange-400">
+                      {franjaHoyData.misionesSinAsignar.length} misión(es) sin cuadrilla asignada:
+                    </span>{" "}
+                    <span className="ts-text-muted">
+                      {franjaHoyData.misionesSinAsignar
+                        .slice(0, 3)
+                        .map((o) => o.cliente_obj?.empresa || o.cliente_obj?.contacto || o.numero)
+                        .join(", ")}
+                    </span>
+                  </div>
+                  <Link href="/ordenes" className="text-xs font-bold text-orange-400 hover:underline shrink-0">
+                    Asignar →
+                  </Link>
+                </div>
+              )}
+            </div>
+
+            {/* Columna 3: Seguimientos y Cobros Vencidos */}
+            <div className="space-y-3">
+              {(esSuperAdmin || esGerente || esVendedor) && (
+                <div className="p-3.5 rounded-xl bg-[var(--ts-surface-2)] border border-[var(--ts-border)] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-black uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5" /> Seguimientos ({recordatorios.length})
+                    </span>
+                    <Link href="/crm" className="text-[11px] font-bold text-[var(--ts-red)] hover:underline">
+                      CRM →
+                    </Link>
+                  </div>
+                  {recordatorios.length === 0 ? (
+                    <p className="text-[11px] ts-text-muted">Sin seguimientos pendientes (5-14+ días).</p>
+                  ) : (
+                    <div className="space-y-2 max-h-44 overflow-y-auto">
+                      {recordatorios.slice(0, 4).map((r) => (
+                        <div key={r.id} className="p-2 rounded-lg bg-[var(--ts-surface)] border border-[var(--ts-border)] text-xs space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold ts-text truncate">
+                              {r.clientes?.empresa || r.clientes?.contacto || r.numero_cotizacion}
+                            </span>
+                            <span className="text-[10px] font-bold text-amber-400 shrink-0">{r.diasTranscurridos}d</span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {r.clientes?.telefono && (
+                              <a
+                                href={`https://wa.me/${r.clientes.telefono.replace(/\D/g, "")}?text=${encodeURIComponent(
+                                  `Hola ${r.clientes.contacto || r.clientes.empresa}, te escribimos de TecnoSmart referente a la cotización ${r.numero_cotizacion}.`
+                                )}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="flex-1 text-center py-1 px-2 rounded bg-emerald-500/15 text-emerald-400 font-bold text-[10px] hover:bg-emerald-500/25"
+                              >
+                                WhatsApp
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => marcarSeguimientoContactado(r.id)}
+                              className="py-1 px-2 rounded bg-white/5 hover:bg-white/10 text-[var(--ts-text-muted)] hover:text-white font-bold text-[10px]"
+                            >
+                              ✓ Contactado
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {puedeVerMRR && (
+                <div className="p-3.5 rounded-xl bg-[var(--ts-surface-2)] border border-[var(--ts-border)] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-black uppercase tracking-wider text-red-400 flex items-center gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5" /> Cobros Vencidos ({pagosProximos.filter((p) => p.vencido).length})
+                    </span>
+                    <Link href="/suscripciones?tab=cobranzas" className="text-[11px] font-bold text-[var(--ts-red)] hover:underline">
+                      Cobranzas →
+                    </Link>
+                  </div>
+                  {pagosProximos.filter((p) => p.vencido).length === 0 ? (
+                    <p className="text-[11px] ts-text-muted">Al día con los cobros de suscripciones.</p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                      {pagosProximos
+                        .filter((p) => p.vencido)
+                        .slice(0, 4)
+                        .map((p) => (
+                          <div key={p.id} className="flex items-center justify-between text-xs p-2 rounded-lg bg-[var(--ts-surface)] border border-red-500/20">
+                            <span className="font-bold ts-text truncate">{p.clientes?.empresa || p.clientes?.contacto || "Cliente"}</span>
+                            <span className="font-black text-red-400 shrink-0">{formatUSD(p.monto)}</span>
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ══════════════════════════════════════════════════════════════
           VISTA 1: SUPER ADMIN & GERENCIA (VISIÓN 360° EJECUTIVA)
@@ -1368,7 +1687,7 @@ export default function DashboardManager() {
                 <div className="flex items-center gap-2">
                   <Clock className="w-4 h-4 text-amber-500" />
                   <h2 className="text-xs font-black uppercase tracking-wider ts-text">
-                    Seguimientos de Cotización Hoy (5 y 15 Días)
+                    Seguimientos de Cotización (5 a 14+ Días)
                   </h2>
                 </div>
                 <span className="text-[11px] font-bold text-[var(--ts-text-muted)]">
@@ -1404,21 +1723,31 @@ export default function DashboardManager() {
                         </p>
                       </div>
 
-                      {r.clientes?.telefono ? (
-                        <a
-                          href={`https://wa.me/${r.clientes.telefono.replace(/\D/g, '')}?text=${encodeURIComponent(
-                            `Hola ${r.clientes.contacto || r.clientes.empresa}, te escribimos de TecnoSmart referente a la cotización ${r.numero_cotizacion}. ¿Pudiste revisarla? Quedamos a tu orden para coordinar la instalación.`
-                          )}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#25D366]/15 hover:bg-[#25D366]/25 text-[#128C7E] dark:text-[#25D366] text-xs font-bold transition-all border border-[#25D366]/30 self-start sm:self-center shrink-0"
+                      <div className="flex flex-wrap items-center gap-2 self-start sm:self-center shrink-0">
+                        {r.clientes?.telefono ? (
+                          <a
+                            href={`https://wa.me/${r.clientes.telefono.replace(/\D/g, '')}?text=${encodeURIComponent(
+                              `Hola ${r.clientes.contacto || r.clientes.empresa}, te escribimos de TecnoSmart referente a la cotización ${r.numero_cotizacion}. ¿Pudiste revisarla? Quedamos a tu orden para coordinar la instalación.`
+                            )}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#25D366]/15 hover:bg-[#25D366]/25 text-[#128C7E] dark:text-[#25D366] text-xs font-bold transition-all border border-[#25D366]/30"
+                          >
+                            <Phone className="w-3.5 h-3.5" />
+                            <span>Contactar vía WhatsApp</span>
+                          </a>
+                        ) : (
+                          <span className="text-[10px] text-[var(--ts-text-muted)] italic">Sin teléfono registrado</span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => marcarSeguimientoContactado(r.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-[var(--ts-text-muted)] hover:text-white text-xs font-bold border border-[var(--ts-border)] transition-all"
                         >
-                          <Phone className="w-3.5 h-3.5" />
-                          <span>Contactar vía WhatsApp</span>
-                        </a>
-                      ) : (
-                        <span className="text-[10px] text-[var(--ts-text-muted)] italic">Sin teléfono registrado</span>
-                      )}
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>Contactado</span>
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1784,7 +2113,7 @@ export default function DashboardManager() {
                                 {ot.numero_orden || "OT-CAMPO"}
                               </span>
                               <span className="text-xs font-bold text-[var(--ts-text-muted)]">
-                                {ot.estado || "En Progreso"}
+                                {formatEstadoOT(ot.estado)}
                               </span>
                             </div>
                             <h3 className="text-sm font-bold ts-text">

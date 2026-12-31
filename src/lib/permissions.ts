@@ -53,6 +53,7 @@ export const GRUPOS_PERMISOS: GrupoPermisos[] = [
       { id: "proyectos.crear_ordenes", nombre: "Crear y planificar órdenes de trabajo", descripcion: "Definir misiones técnicas con alcances y direcciones de instalación" },
       { id: "proyectos.asignar_cuadrillas", nombre: "Asignar cuadrillas y técnicos", descripcion: "Designar al Técnico Líder y ayudantes para cada obra" },
       { id: "proyectos.ver_propias", nombre: "Ver órdenes asignadas propias", descripcion: "Permite al técnico revisar su hoja de ruta y misiones en campo" },
+      { id: "proyectos.ver_todas", nombre: "Ver todas las misiones", descripcion: "Consultar todas las misiones de la empresa (coordinación, gerencia y tienda)" },
       { id: "proyectos.materiales", nombre: "Requisición de materiales de almacén", descripcion: "Aprobar y registrar salida de cables y accesorios para instalaciones" },
       { id: "proyectos.agenda", nombre: "Gestionar calendario de obras", descripcion: "Coordinar fechas y horarios de visitas técnicas" },
       { id: "proyectos.actas", nombre: "Subir actas de entrega y firmas", descripcion: "Cargar fotos de conformidad y recolectar firma digital del cliente" },
@@ -151,6 +152,7 @@ export const ROLES_PREDETERMINADOS: RolDef[] = [
     permisos: [
       "ventas.facturar",
       "ventas.ver_global",
+      "proyectos.ver_todas",
       "finanzas.dashboard",
       "finanzas.cajas",
       "finanzas.reportes",
@@ -186,6 +188,8 @@ export const ROLES_PREDETERMINADOS: RolDef[] = [
     permisos: [
       "proyectos.crear_ordenes",
       "proyectos.asignar_cuadrillas",
+      "proyectos.ver_todas",
+      "proyectos.ver_propias",
       "proyectos.agenda",
       "proyectos.materiales",
       "proyectos.actas",

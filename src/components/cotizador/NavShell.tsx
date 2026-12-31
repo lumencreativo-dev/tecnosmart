@@ -28,12 +28,17 @@ export interface PlaceholderInfo {
   icon: any;
 }
 
+export const TELEFONO_SOS_TECNOSMART = "584122789273";
+export const TELEFONO_SOS_DISPLAY = "+58 412-2789273";
+
 export interface SidebarItem {
   href: string;
   icon: any;
   label: string;
+  keywords?: string;
   badge?: string;
-  permiso?: string;
+  permiso?: string | string[];
+  onlyAdmin?: boolean;
   isPlaceholder?: boolean;
   placeholder?: PlaceholderInfo;
 }
@@ -99,15 +104,15 @@ const SIDEBAR_SECTIONS: SidebarSection[] = [
   // ── 3. OPERACIONES TÉCNICAS & OBRAS ──────────────────
   {
     id: "proyectos",
-    title: "OPERACIONES & OBRAS",
+    title: "OPERACIONES & MISIONES",
     permisoGrupo: "proyectos",
     items: [
-      { href: "/ordenes",      icon: Wrench,         label: "Órdenes de Trabajo", permiso: "proyectos.ver_propias" },
-      { href: "/agenda",       icon: Calendar,       label: "Calendario de Obras", permiso: "proyectos.agenda" },
+      { href: "/ordenes",      icon: Wrench,         label: "Misiones",       keywords: "ordenes trabajo ot campo", permiso: ["proyectos.ver_propias", "proyectos.crear_ordenes"] },
+      { href: "/agenda",       icon: Calendar,       label: "Calendario",     keywords: "agenda obras citas", permiso: "proyectos.agenda" },
       { href: "/cuadrillas",   icon: HardHat,        label: "Cuadrillas & Técnicos", permiso: "proyectos.asignar_cuadrillas" },
-      { href: "/materiales",   icon: Boxes,          label: "Requisición de Materiales", permiso: "proyectos.materiales" },
+      { href: "/materiales",   icon: Boxes,          label: "Materiales",     keywords: "requisicion almacen insumos", permiso: "proyectos.materiales" },
       { href: "/actas",        icon: ClipboardCheck, label: "Actas de Entrega & Firma", permiso: "proyectos.actas" },
-      { href: "/herramientas", icon: Calculator,     label: "Cálculos CCTV & Campo", permiso: "proyectos.ver_propias" },
+      { href: "/herramientas", icon: Calculator,     label: "Cálculos CCTV & Campo", permiso: ["proyectos.ver_propias", "proyectos.crear_ordenes"] },
     ],
   },
 
@@ -126,6 +131,7 @@ const SIDEBAR_SECTIONS: SidebarSection[] = [
         label: "Kardex & Movimientos",
         badge: "PRÓX",
         permiso: "inventario.gestionar",
+        onlyAdmin: true,
         isPlaceholder: true,
         placeholder: {
           title: "Kardex y Trazabilidad de Almacén",
@@ -139,6 +145,7 @@ const SIDEBAR_SECTIONS: SidebarSection[] = [
         label: "Proveedores & Compras",
         badge: "PRÓX",
         permiso: "inventario.gestionar",
+        onlyAdmin: true,
         isPlaceholder: true,
         placeholder: {
           title: "Directorio de Proveedores y Compras",
@@ -211,12 +218,12 @@ const SIDEBAR_SECTIONS: SidebarSection[] = [
 const SECCIONES_TECNICO: SidebarSection[] = [
   {
     id: "operaciones_campo",
-    title: "OPERACIONES EN CAMPO",
+    title: "MISIONES EN CAMPO",
     items: [
-      { href: "/ordenes",      icon: Wrench,         label: "Mis Órdenes de Trabajo" },
-      { href: "/materiales",   icon: Boxes,          label: "Requisición de Materiales" },
+      { href: "/ordenes",      icon: Wrench,         label: "Mis Misiones", keywords: "ordenes trabajo" },
+      { href: "/materiales",   icon: Boxes,          label: "Materiales",   keywords: "requisicion insumos" },
       { href: "/actas",        icon: ClipboardCheck, label: "Actas de Entrega & Firma" },
-      { href: "/agenda",       icon: Calendar,       label: "Calendario de Obras" },
+      { href: "/agenda",       icon: Calendar,       label: "Calendario",   keywords: "agenda obras" },
       { href: "/herramientas", icon: Calculator,     label: "Cálculos CCTV & Campo" },
       { href: "/cuadrillas",   icon: HardHat,        label: "Mi Cuadrilla" },
     ],
@@ -433,9 +440,9 @@ export default function NavShell({ children }: { children: React.ReactNode }) {
       permiso: "ventas.clientes",
     },
     {
-      label: "Orden de Trabajo",
-      desc: "Crear misión técnica",
-      href: "/ordenes",
+      label: "Nueva Misión",
+      desc: "Crear orden de trabajo en campo",
+      href: "/ordenes?nueva=1",
       icon: Wrench,
       color: "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
       permiso: "proyectos.crear_ordenes",
@@ -524,8 +531,13 @@ export default function NavShell({ children }: { children: React.ReactNode }) {
             {/* Navegación Modular por Categorías (Acordeón ERP / Campo) */}
             <div className="flex-1 overflow-y-auto px-3 py-2 space-y-2.5 scrollbar-thin">
               {seccionesActivas.map((section) => {
+                const esAdminEfectivo = usuario?.rol_id === "admin" || permisosUsuario.includes("*");
                 const itemsVisibles = section.items.filter((item) => {
+                  if (item.onlyAdmin && !esAdminEfectivo) return false;
                   if (!item.permiso) return true;
+                  if (Array.isArray(item.permiso)) {
+                    return item.permiso.some((p) => tienePermiso(permisosUsuario, p));
+                  }
                   return tienePermiso(permisosUsuario, item.permiso);
                 });
 
@@ -612,8 +624,19 @@ export default function NavShell({ children }: { children: React.ReactNode }) {
               })}
             </div>
 
-            {/* Footer del Sidebar: Perfil y Salir */}
-            <div className="p-3 border-t border-[var(--ts-border)] bg-[var(--ts-surface-2)]">
+            {/* Footer del Sidebar: SOS (técnicos), Perfil y Salir */}
+            <div className="p-3 border-t border-[var(--ts-border)] bg-[var(--ts-surface-2)] space-y-2.5">
+              {esModoTecnico && (
+                <button
+                  type="button"
+                  onClick={() => setSosModalOpen(true)}
+                  className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 rounded-xl bg-red-600/15 hover:bg-red-600/25 border border-red-600/40 text-red-500 font-black text-xs active:scale-95 transition-all shadow-xs"
+                  title={`SOS / Soporte a Ingeniería (${TELEFONO_SOS_DISPLAY})`}
+                >
+                  <AlertOctagon className="w-4 h-4 animate-pulse text-red-500 shrink-0" />
+                  <span>SOS Ingeniería · Emergencia</span>
+                </button>
+              )}
               <div className="flex items-center justify-between">
                 <Link
                   href="/perfil"
@@ -978,11 +1001,22 @@ export default function NavShell({ children }: { children: React.ReactNode }) {
           {/* Cuadrícula de Aplicaciones (App Launcher Grid Nativo) */}
           <div className="flex-1 overflow-y-auto p-4 space-y-5 scrollbar-thin">
             {seccionesActivas.map((section) => {
+              const esAdminEfectivo = usuario?.rol_id === "admin" || permisosUsuario.includes("*");
               const itemsVisibles = section.items.filter((item) => {
-                if (item.permiso && !tienePermiso(permisosUsuario, item.permiso)) return false;
+                if (item.onlyAdmin && !esAdminEfectivo) return false;
+                if (item.permiso) {
+                  const ok = Array.isArray(item.permiso)
+                    ? item.permiso.some((p) => tienePermiso(permisosUsuario, p))
+                    : tienePermiso(permisosUsuario, item.permiso);
+                  if (!ok) return false;
+                }
                 if (!drawerSearch) return true;
                 const term = drawerSearch.toLowerCase();
-                return item.label.toLowerCase().includes(term) || section.title.toLowerCase().includes(term);
+                return (
+                  item.label.toLowerCase().includes(term) ||
+                  section.title.toLowerCase().includes(term) ||
+                  Boolean(item.keywords && item.keywords.toLowerCase().includes(term))
+                );
               });
 
               if (itemsVisibles.length === 0) return null;
@@ -1179,8 +1213,13 @@ export default function NavShell({ children }: { children: React.ReactNode }) {
           );
         }
 
-        const tab2 = { href: "/crm", icon: Kanban, label: "Ventas", permiso: "ventas.crm" };
-        const tab4 = { href: "/inventario", icon: Package, label: "Stock", permiso: "inventario.ver" };
+        const puedeVerMisiones =
+          tienePermiso(permisosUsuario, "proyectos.ver_propias") ||
+          tienePermiso(permisosUsuario, "proyectos.ver_todas") ||
+          tienePermiso(permisosUsuario, "proyectos.crear_ordenes");
+        const puedeVerVentas =
+          tienePermiso(permisosUsuario, "ventas.crm") ||
+          tienePermiso(permisosUsuario, "ventas.cotizar");
 
         return (
           <nav className="md:hidden fixed bottom-0 left-0 w-full bg-[var(--ts-surface)] border-t border-[var(--ts-border)] z-40 shadow-[var(--ts-shadow)]">
@@ -1189,7 +1228,7 @@ export default function NavShell({ children }: { children: React.ReactNode }) {
               {/* Tab 1: Inicio */}
               <Link
                 href="/dashboard"
-                className="flex flex-col items-center justify-center flex-1 h-full gap-0.5 transition-colors"
+                className="flex flex-col items-center justify-center flex-1 h-full min-h-[44px] gap-0.5 transition-colors"
               >
                 <div className={`p-1.5 rounded-xl transition-all ${isActive("/dashboard") ? "bg-[var(--ts-red-subtle)]" : ""}`}>
                   <LayoutDashboard className={`w-5 h-5 transition-colors ${isActive("/dashboard") ? "text-[var(--ts-red)]" : "text-[var(--ts-text-muted)]"}`} />
@@ -1199,51 +1238,55 @@ export default function NavShell({ children }: { children: React.ReactNode }) {
                 </span>
               </Link>
 
-              {/* Tab 2: Ventas */}
-              <Link
-                href={tab2.href}
-                className="flex flex-col items-center justify-center flex-1 h-full gap-0.5 transition-colors"
-              >
-                <div className={`p-1.5 rounded-xl transition-all ${isActive(tab2.href) ? "bg-[var(--ts-red-subtle)]" : ""}`}>
-                  <tab2.icon className={`w-5 h-5 transition-colors ${isActive(tab2.href) ? "text-[var(--ts-red)]" : "text-[var(--ts-text-muted)]"}`} />
-                </div>
-                <span className={`text-[9px] font-bold transition-colors ${isActive(tab2.href) ? "text-[var(--ts-red)]" : "text-[var(--ts-text-muted)]"}`}>
-                  {tab2.label}
-                </span>
-              </Link>
+              {/* Tab 2: Misiones */}
+              {puedeVerMisiones && (
+                <Link
+                  href="/ordenes"
+                  className="flex flex-col items-center justify-center flex-1 h-full min-h-[44px] gap-0.5 transition-colors"
+                >
+                  <div className={`p-1.5 rounded-xl transition-all ${isActive("/ordenes") ? "bg-[var(--ts-red-subtle)]" : ""}`}>
+                    <Wrench className={`w-5 h-5 transition-colors ${isActive("/ordenes") ? "text-[var(--ts-red)]" : "text-[var(--ts-text-muted)]"}`} />
+                  </div>
+                  <span className={`text-[9px] font-bold transition-colors ${isActive("/ordenes") ? "text-[var(--ts-red)]" : "text-[var(--ts-text-muted)]"}`}>
+                    Misiones
+                  </span>
+                </Link>
+              )}
 
               {/* Botón Central Flotante [+] (Abre Hoja de Acciones Rápidas) */}
-              <div className="flex flex-col items-center justify-end flex-1 h-full pb-2.5">
+              <div className="flex flex-col items-center justify-end flex-1 h-full pb-2">
                 <button
                   type="button"
                   onClick={() => setQuickActionsOpen(true)}
                   className="w-[52px] h-[52px] bg-[var(--ts-red)] hover:bg-red-700 active:scale-95 text-white rounded-full flex items-center justify-center shadow-lg shadow-red-500/30 transition-all -mt-5"
-                  aria-label="Acciones Rápidas"
+                  aria-label="Crear nueva misión o cotización"
                 >
                   <Plus className="w-6 h-6 stroke-[2.5]" />
                 </button>
-                <span className="text-[9px] font-black text-[var(--ts-red)] mt-0.5">Acción</span>
+                <span className="text-[9px] font-black text-[var(--ts-red)] mt-0.5">Crear</span>
               </div>
 
-              {/* Tab 4: Stock */}
-              <Link
-                href={tab4.href}
-                className="flex flex-col items-center justify-center flex-1 h-full gap-0.5 transition-colors"
-              >
-                <div className={`p-1.5 rounded-xl transition-all ${isActive(tab4.href) ? "bg-[var(--ts-red-subtle)]" : ""}`}>
-                  <tab4.icon className={`w-5 h-5 transition-colors ${isActive(tab4.href) ? "text-[var(--ts-red)]" : "text-[var(--ts-text-muted)]"}`} />
-                </div>
-                <span className={`text-[9px] font-bold transition-colors ${isActive(tab4.href) ? "text-[var(--ts-red)]" : "text-[var(--ts-text-muted)]"}`}>
-                  {tab4.label}
-                </span>
-              </Link>
+              {/* Tab 4: Ventas */}
+              {puedeVerVentas && (
+                <Link
+                  href="/crm"
+                  className="flex flex-col items-center justify-center flex-1 h-full min-h-[44px] gap-0.5 transition-colors"
+                >
+                  <div className={`p-1.5 rounded-xl transition-all ${isActive("/crm") ? "bg-[var(--ts-red-subtle)]" : ""}`}>
+                    <Kanban className={`w-5 h-5 transition-colors ${isActive("/crm") ? "text-[var(--ts-red)]" : "text-[var(--ts-text-muted)]"}`} />
+                  </div>
+                  <span className={`text-[9px] font-bold transition-colors ${isActive("/crm") ? "text-[var(--ts-red)]" : "text-[var(--ts-text-muted)]"}`}>
+                    Ventas
+                  </span>
+                </Link>
+              )}
 
-              {/* Tab 5: Menú / Drawer */}
+              {/* Tab 5: Módulos */}
               <button
                 type="button"
                 onClick={() => setDrawerOpen(true)}
-                className="flex flex-col items-center justify-center flex-1 h-full gap-0.5 transition-colors"
-                aria-label="Abrir Menú"
+                className="flex flex-col items-center justify-center flex-1 h-full min-h-[44px] gap-0.5 transition-colors"
+                aria-label="Abrir Módulos"
               >
                 <div className="p-1.5 rounded-xl">
                   <LayoutGrid className="w-5 h-5 text-[var(--ts-text-muted)]" />
@@ -1381,7 +1424,7 @@ export default function NavShell({ children }: { children: React.ReactNode }) {
 
             <div className="space-y-2.5 pt-2">
               <a
-                href={`https://wa.me/584120000000?text=${encodeURIComponent(
+                href={`https://wa.me/${TELEFONO_SOS_TECNOSMART}?text=${encodeURIComponent(
                   `*🚨 REPORTE DE INCIDENCIA EN CAMPO - TECNOSMART VZL*\n*Técnico:* ${usuario?.nombre || "Técnico en Campo"}\n*Estado:* Bloqueo operativo en obra / Solicito asistencia técnica urgente con ingeniería.`
                 )}`}
                 target="_blank"
@@ -1389,15 +1432,15 @@ export default function NavShell({ children }: { children: React.ReactNode }) {
                 className="w-full h-12 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 active:scale-95 transition-all shadow-lg shadow-emerald-900/30"
               >
                 <MessageSquare className="w-4 h-4" />
-                <span>WhatsApp a Base de Ingenieros</span>
+                <span>WhatsApp a Base ({TELEFONO_SOS_DISPLAY})</span>
               </a>
 
               <a
-                href="tel:+584120000000"
+                href={`tel:+${TELEFONO_SOS_TECNOSMART}`}
                 className="w-full h-12 bg-[#22222c] hover:bg-[#2a2a36] text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 border border-[#333342] active:scale-95 transition-all"
               >
                 <PhoneCall className="w-4 h-4 text-[#c9242b]" />
-                <span>Llamada Directa a Central</span>
+                <span>Llamada Directa ({TELEFONO_SOS_DISPLAY})</span>
               </a>
 
               <Link

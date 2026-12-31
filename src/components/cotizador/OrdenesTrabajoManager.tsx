@@ -21,13 +21,48 @@ import { tienePermiso } from "@/lib/permissions";
 import InformeTecnicoWizard from "./InformeTecnicoWizard";
 import CuadrillaPicker from "./CuadrillaPicker";
 import RequisicionMateriales from "./RequisicionMateriales";
+import MisionWizardModal from "./MisionWizardModal";
+import {
+  TipoMision,
+  ResultadoVisita,
+  CobroEstado,
+  TIPOS_MISION_CONFIG,
+  RESULTADO_VISITA_LABELS,
+  COBRO_ESTADO_LABELS,
+  getTipoMisionConfig,
+  formatNombreCliente,
+  formatDireccionCorta,
+  esEstadoIncoherenteConFecha,
+  puedeVerMision,
+  registrarEventoOrden,
+} from "@/lib/misiones";
 
 // ── Tipos ─────────────────────────────────────────────────────────────────────
+interface OrdenEvento {
+  id: string;
+  orden_id: string;
+  tipo_evento: string;
+  descripcion: string | null;
+  usuario_nombre: string | null;
+  created_at: string;
+}
+
 interface OrdenTrabajo {
   id: string;
   numero: string;
   cliente_id: string | null;
   cotizacion_id: string | null;
+  ticket_id?: string | null;
+  tipo_mision?: TipoMision | null;
+  resultado_visita?: ResultadoVisita | null;
+  fecha_seguimiento?: string | null;
+  responsable_seguimiento_id?: string | null;
+  cobro_estado?: CobroEstado | null;
+  fecha_tentativa_ejecucion?: string | null;
+  duracion_estimada_min?: number | null;
+  contacto_sitio?: string | null;
+  telefono_contacto?: string | null;
+  ubicacion_url?: string | null;
   tipo_flujo: "con_inspeccion" | "directo";
   estado: "pendiente" | "programado" | "inspeccion" | "en_ejecucion" | "pausado" | "completado" | "cancelado";
   tipo_servicio: string | null;
@@ -47,6 +82,7 @@ interface OrdenTrabajo {
   // Relaciones en memoria
   cliente?: { nombre: string; email: string; direccion?: string; telefono?: string } | null;
   tecnico_lider?: { nombre: string; avatar_url: string | null } | null;
+  ayudantes_nombres?: string[];
   informes_count?: number;
 }
 
@@ -96,6 +132,14 @@ const TIPOS_SERVICIO = ["CCTV", "Redes", "Starlink", "Mantenimiento", "Eléctric
 const ESTADOS_FLUJO = ["pendiente", "programado", "inspeccion", "en_ejecucion", "pausado", "completado", "cancelado"] as const;
 
 const FORM_VACIO = {
+  tipo_mision: "instalacion" as TipoMision,
+  resultado_visita: "" as string,
+  fecha_seguimiento: "",
+  responsable_seguimiento_id: "",
+  cobro_estado: "no_aplica" as CobroEstado,
+  ubicacion_url: "",
+  contacto_sitio: "",
+  telefono_contacto: "",
   tipo_flujo: "directo" as "con_inspeccion" | "directo",
   estado: "pendiente" as OrdenTrabajo["estado"],
   tipo_servicio: "",
@@ -125,6 +169,11 @@ export default function OrdenesTrabajoManager() {
   const esTecnicoAliado = usuario?.rol_id === "tecnico_aliado" || isTecHost;
   const esTecnico = usuario?.rol_id === "tecnico" || usuario?.rol_id === "lider_tecnico";
   const esGerente = usuario?.rol_id === "gerente";
+  const puedeVerTodas =
+    esAdmin ||
+    esGerente ||
+    usuario?.rol_id === "administrador" ||
+    tienePermiso(permisosUsuario, "proyectos.ver_todas");
   const puedeCrear = tienePermiso(permisosUsuario, "proyectos.crear_ordenes") || esTecnicoAliado || esGerente;
   const puedeAsignar = tienePermiso(permisosUsuario, "proyectos.asignar_cuadrillas");
   const puedeMateriales = tienePermiso(permisosUsuario, "proyectos.materiales");
@@ -138,6 +187,11 @@ export default function OrdenesTrabajoManager() {
   const [query, setQuery] = useState("");
   const [filtroEstado, setFiltroEstado] = useState<string>("todos");
   const [filtroServicio, setFiltroServicio] = useState<string>("todos");
+  const [filtroTipoMision, setFiltroTipoMision] = useState<string>("todos");
+  const [filtroTecnico, setFiltroTecnico] = useState<string>("todos");
+  const [tecnicosFiltro, setTecnicosFiltro] = useState<{ id: string; nombre: string }[]>([]);
+  const [eventosDetalle, setEventosDetalle] = useState<OrdenEvento[]>([]);
+  const [accesoDenegadoId, setAccesoDenegadoId] = useState(false);
   const [modal, setModal] = useState<Modal>(null);
   const [ordenActual, setOrdenActual] = useState<OrdenTrabajo | null>(null);
   const [form, setForm] = useState(FORM_VACIO);
@@ -173,8 +227,13 @@ export default function OrdenesTrabajoManager() {
         .order("created_at", { ascending: false })
         .limit(300);
 
-      if ((!esAdmin && puedeVerPropias && usuarioId) || (esTecnicoAliado && !esAdmin && usuarioId)) {
-        q = q.or(`tecnico_lider_id.eq.${usuarioId},ayudantes.cs.{${usuarioId}},creado_por.eq.${usuarioId}`);
+      if (!puedeVerTodas && usuarioId) {
+        q = q.or(`tecnico_lider_id.eq.${usuarioId},ayudantes.cs.{${usuarioId}}`);
+      } else if (!puedeVerTodas && !usuarioId) {
+        setOrdenes([]);
+        setPapelera([]);
+        setLoading(false);
+        return;
       }
 
       const { data, error: qErr } = await q;
@@ -183,26 +242,47 @@ export default function OrdenesTrabajoManager() {
       if (data) {
         // Cargar perfiles y clientes de forma desacoplada
         const [{ data: listaPerfiles }, { data: listaClientes }] = await Promise.all([
-          supabase.from("perfiles").select("id, nombre, avatar_url").limit(500),
+          supabase.from("perfiles").select("id, nombre, avatar_url, rol_id, estado").limit(500),
           supabase.from("clientes").select("id, empresa, contacto, email, telefono, direccion").limit(1000),
         ]);
 
         const mapaPerf: Record<string, { nombre: string; avatar_url: string | null }> = {};
-        (listaPerfiles || []).forEach(p => {
+        const listaTecFiltro: { id: string; nombre: string }[] = [];
+        (listaPerfiles || []).forEach((p: any) => {
           mapaPerf[p.id] = { nombre: p.nombre, avatar_url: p.avatar_url || null };
+          const nomLow = (p.nombre || "").toLowerCase();
+          if (
+            p.estado === "activo" &&
+            !nomLow.includes("test") &&
+            !nomLow.includes("prueba") &&
+            p.rol_id !== "vendedor" &&
+            p.rol_id !== "administrador"
+          ) {
+            listaTecFiltro.push({ id: p.id, nombre: p.nombre });
+          }
         });
+        setTecnicosFiltro(listaTecFiltro.sort((a, b) => a.nombre.localeCompare(b.nombre)));
 
         const mapaCli: Record<string, { nombre: string; email: string; direccion?: string; telefono?: string }> = {};
         (listaClientes || []).forEach(c => {
-          const nom = c.empresa ? (c.contacto ? `${c.empresa} (${c.contacto})` : c.empresa) : (c.contacto || "Cliente");
+          const nom = formatNombreCliente(c.empresa, c.contacto);
           mapaCli[c.id] = { nombre: nom, email: c.email || "", direccion: c.direccion, telefono: c.telefono };
         });
 
-        const ordenesEnriquecidas: OrdenTrabajo[] = (data as any[]).map(ord => ({
-          ...ord,
-          tecnico_lider: ord.tecnico_lider_id && mapaPerf[ord.tecnico_lider_id] ? mapaPerf[ord.tecnico_lider_id] : null,
-          cliente: ord.cliente_id && mapaCli[ord.cliente_id] ? mapaCli[ord.cliente_id] : null,
-        }));
+        const ordenesEnriquecidas: OrdenTrabajo[] = (data as any[])
+          .filter(ord => puedeVerMision(ord, usuarioId, puedeVerTodas))
+          .map(ord => {
+            const ayudantesIds: string[] = Array.isArray(ord.ayudantes) ? ord.ayudantes : [];
+            const ayudantesNombres = ayudantesIds
+              .map(id => mapaPerf[id]?.nombre)
+              .filter(Boolean) as string[];
+            return {
+              ...ord,
+              tecnico_lider: ord.tecnico_lider_id && mapaPerf[ord.tecnico_lider_id] ? mapaPerf[ord.tecnico_lider_id] : null,
+              ayudantes_nombres: ayudantesNombres,
+              cliente: ord.cliente_id && mapaCli[ord.cliente_id] ? mapaCli[ord.cliente_id] : null,
+            };
+          });
 
         // Separar activas vs eliminadas (papelera)
         const activas = ordenesEnriquecidas.filter(o => !o.eliminada);
@@ -216,7 +296,7 @@ export default function OrdenesTrabajoManager() {
     } finally {
       setLoading(false);
     }
-  }, [loadingUsuario, usuarioId, esAdmin, esTecnicoAliado, puedeVerPropias]);
+  }, [loadingUsuario, usuarioId, puedeVerTodas]);
 
   // ── Cargar Directorio de Clientes, Cotizaciones y Facturas ──────────────────
   const cargarReferencias = async () => {
@@ -233,7 +313,7 @@ export default function OrdenesTrabajoManager() {
     if (cliData) {
       const clientesMapeados = cliData.map((c: any) => ({
         id: c.id,
-        nombre: c.empresa ? (c.contacto ? `${c.empresa} (${c.contacto})` : c.empresa) : (c.contacto || "Cliente sin nombre"),
+        nombre: formatNombreCliente(c.empresa, c.contacto, "Cliente sin nombre"),
         direccion: c.direccion || "",
         telefono: c.telefono || "",
         email: c.email || "",
@@ -334,23 +414,34 @@ export default function OrdenesTrabajoManager() {
     cargarReferencias();
   }, [cargarOrdenes]);
 
-  // ── Detección de Parámetros URL (?cotizacion_id=... o ?factura_id=...) ──────
+  // ── Detección de Parámetros URL (?cotizacion_id=..., ?factura_id=... o ?nueva=1) ──────
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     const cotIdParam = params.get("cotizacion_id");
     const factIdParam = params.get("factura_id");
+    const nuevaParam = params.get("nueva");
 
-    if (cotIdParam && cotizaciones.length > 0) {
+    if (nuevaParam === "1" && puedeCrear && !modal) {
+      setOrdenActual(null);
+      setForm(FORM_VACIO);
       setModal("nueva");
-      setOrigenPrecarga("cotizacion");
-      handleSeleccionarCotizacion(cotIdParam);
-    } else if (factIdParam && facturas.length > 0) {
-      setModal("nueva");
-      setOrigenPrecarga("factura");
-      handleSeleccionarFactura(factIdParam);
     }
-  }, [cotizaciones.length, facturas.length]);
+  }, [cotizaciones.length, facturas.length, puedeCrear]);
+
+  // Acceso directo por enlace ?id=<uuid> respetando permisos
+  useEffect(() => {
+    if (typeof window === "undefined" || loading || loadingUsuario) return;
+    const idParam = new URLSearchParams(window.location.search).get("id");
+    if (!idParam) return;
+    const encontrada = ordenes.find((o) => o.id === idParam);
+    if (encontrada && puedeVerMision(encontrada, usuarioId, puedeVerTodas)) {
+      setAccesoDenegadoId(false);
+      abrirDetalle(encontrada);
+    } else if (!encontrada) {
+      setAccesoDenegadoId(true);
+    }
+  }, [loading, loadingUsuario, ordenes, usuarioId, puedeVerTodas]);
 
   // ── Precargar datos desde Cotización ────────────────────────────────────────
   const handleSeleccionarCotizacion = async (cotId: string) => {
@@ -488,8 +579,16 @@ export default function OrdenesTrabajoManager() {
       }
     }
 
-    const payload = {
-      tipo_flujo: form.tipo_flujo,
+    const payload: Record<string, any> = {
+      tipo_mision: form.tipo_mision,
+      resultado_visita: form.tipo_mision === "visita" && form.resultado_visita ? form.resultado_visita : null,
+      fecha_seguimiento: form.fecha_seguimiento || null,
+      responsable_seguimiento_id: form.responsable_seguimiento_id || null,
+      cobro_estado: form.cobro_estado || "no_aplica",
+      ubicacion_url: form.ubicacion_url || null,
+      contacto_sitio: form.contacto_sitio || null,
+      telefono_contacto: form.telefono_contacto || null,
+      tipo_flujo: form.tipo_mision === "visita" ? "con_inspeccion" : form.tipo_flujo,
       estado: form.estado,
       tipo_servicio: form.tipo_servicio,
       descripcion_alcance: form.descripcion_alcance,
@@ -498,7 +597,8 @@ export default function OrdenesTrabajoManager() {
       notas_internas: form.notas_internas,
       cotizacion_id: form.cotizacion_id || null,
       creado_por: esMock ? null : usuario.id,
-      tecnico_lider_id: ordenActual?.tecnico_lider_id || (!esMock && usuario?.id ? usuario.id : null),
+      // Quien crea la misión ya no queda como técnico líder por defecto
+      tecnico_lider_id: ordenActual?.tecnico_lider_id || null,
       cliente_id: finalClienteId,
       fecha_visita: form.fecha_visita || null,
       fecha_ejecucion: form.fecha_ejecucion || null,
@@ -587,6 +687,15 @@ export default function OrdenesTrabajoManager() {
       estado: nuevoEstado,
       fecha_cierre: nuevoEstado === "completado" ? new Date().toISOString() : null,
     }).eq("id", orden.id);
+
+    await registrarEventoOrden(supabase, {
+      orden_id: orden.id,
+      tipo_evento: nuevoEstado === "completado" ? "completada" : nuevoEstado === "en_ejecucion" ? "salimos" : "actualizada",
+      descripcion: `Estado cambiado a ${ESTADOS_CONFIG[nuevoEstado]?.label || nuevoEstado}`,
+      metadata: { estado_anterior: orden.estado, estado_nuevo: nuevoEstado },
+      usuario_id: usuario?.id,
+      usuario_nombre: usuario?.nombre,
+    });
     cargarOrdenes();
   };
 
@@ -602,14 +711,34 @@ export default function OrdenesTrabajoManager() {
     setModal("nueva");
   };
 
-  const abrirDetalle = (orden: OrdenTrabajo) => {
+  const abrirDetalle = async (orden: OrdenTrabajo) => {
+    if (!puedeVerMision(orden, usuarioId, puedeVerTodas)) {
+      setAccesoDenegadoId(true);
+      return;
+    }
     setOrdenActual(orden);
+    setEventosDetalle([]);
     setModal("detalle");
+    const { data: evData } = await supabase
+      .from("orden_eventos")
+      .select("id, orden_id, tipo_evento, descripcion, usuario_nombre, created_at")
+      .eq("orden_id", orden.id)
+      .order("created_at", { ascending: false })
+      .limit(20);
+    if (evData) setEventosDetalle(evData as OrdenEvento[]);
   };
 
   const abrirEditar = (orden: OrdenTrabajo) => {
     setOrdenActual(orden);
     setForm({
+      tipo_mision: (orden.tipo_mision || "instalacion") as TipoMision,
+      resultado_visita: orden.resultado_visita || "",
+      fecha_seguimiento: orden.fecha_seguimiento ? orden.fecha_seguimiento.slice(0, 10) : "",
+      responsable_seguimiento_id: orden.responsable_seguimiento_id || "",
+      cobro_estado: (orden.cobro_estado || "no_aplica") as CobroEstado,
+      ubicacion_url: orden.ubicacion_url || "",
+      contacto_sitio: orden.contacto_sitio || "",
+      telefono_contacto: orden.telefono_contacto || "",
       tipo_flujo: orden.tipo_flujo,
       estado: orden.estado,
       tipo_servicio: orden.tipo_servicio || "",
@@ -628,13 +757,18 @@ export default function OrdenesTrabajoManager() {
   // ── Filtros ────────────────────────────────────────────────────────────────
   const ordenesFiltradas = useMemo(() => {
     return ordenes.filter(o => {
-      const matchQuery = !query || [o.numero, o.tipo_servicio, o.cliente?.nombre, o.direccion_obra]
+      const matchQuery = !query || [o.numero, o.tipo_servicio, o.cliente?.nombre, o.direccion_obra, o.descripcion_alcance]
         .some(v => v?.toLowerCase().includes(query.toLowerCase()));
       const matchEstado = filtroEstado === "todos" || o.estado === filtroEstado;
       const matchServicio = filtroServicio === "todos" || o.tipo_servicio === filtroServicio;
-      return matchQuery && matchEstado && matchServicio;
+      const matchTipo = filtroTipoMision === "todos" || (o.tipo_mision || "instalacion") === filtroTipoMision;
+      const matchTecnico =
+        filtroTecnico === "todos" ||
+        o.tecnico_lider_id === filtroTecnico ||
+        (Array.isArray(o.ayudantes) && o.ayudantes.includes(filtroTecnico));
+      return matchQuery && matchEstado && matchServicio && matchTipo && matchTecnico;
     });
-  }, [ordenes, query, filtroEstado, filtroServicio]);
+  }, [ordenes, query, filtroEstado, filtroServicio, filtroTipoMision, filtroTecnico]);
 
   const papeleraFiltrada = useMemo(() => {
     return papelera.filter(o => {
@@ -668,27 +802,74 @@ export default function OrdenesTrabajoManager() {
     return cols;
   }, [ordenesFiltradas]);
 
+  // ── Helpers de fecha y atraso ───────────────────────────────────────────────
+  const esOrdenAtrasada = (o: OrdenTrabajo) => {
+    if (o.estado === "completado" || o.estado === "cancelado") return false;
+    const raw = o.fecha_ejecucion || o.fecha_visita;
+    if (!raw) return false;
+    const f = new Date(raw);
+    if (isNaN(f.getTime())) return false;
+    const hoyInicio = new Date();
+    hoyInicio.setHours(0, 0, 0, 0);
+    return f < hoyInicio;
+  };
+
+  const formatFechaHoraCorta = (raw?: string | null) => {
+    if (!raw) return "Sin fecha programada";
+    const d = new Date(raw);
+    if (isNaN(d.getTime())) return "Sin fecha programada";
+    const fechaTxt = d.toLocaleDateString("es-VE", { day: "2-digit", month: "short" });
+    const tieneHora = raw.includes("T") || d.getHours() !== 0 || d.getMinutes() !== 0;
+    if (!tieneHora) return fechaTxt;
+    const horaTxt = d.toLocaleTimeString("es-VE", { hour: "2-digit", minute: "2-digit", hour12: true });
+    return `${fechaTxt} · ${horaTxt}`;
+  };
+
   // ── Render: Tarjeta Kanban (Optimizada para Móvil y Campo) ─────────────────
   const KanbanCard = ({ orden }: { orden: OrdenTrabajo }) => {
-    const estadoCfg = ESTADOS_CONFIG[orden.estado];
-    const prioridadCfg = PRIORIDAD_CONFIG[orden.prioridad];
+    const estadoCfg = ESTADOS_CONFIG[orden.estado] || ESTADOS_CONFIG.pendiente;
+    const prioridadCfg = PRIORIDAD_CONFIG[orden.prioridad] || PRIORIDAD_CONFIG.normal;
+    const tipoCfg = getTipoMisionConfig(orden.tipo_mision);
     const EstadoIcon = estadoCfg.icon;
+    const atrasada = esOrdenAtrasada(orden);
+    const incoherente = esEstadoIncoherenteConFecha(orden.estado, orden.fecha_ejecucion, orden.fecha_visita);
+    const fechaRef = orden.fecha_ejecucion || orden.fecha_visita;
+    const dirCorta = formatDireccionCorta(orden.direccion_obra);
 
-    const clienteTel = orden.cliente?.telefono || "";
+    const clienteTel = orden.telefono_contacto || orden.cliente?.telefono || "";
     const cleanPhone = clienteTel.replace(/\D/g, "");
-    const waMsg = `Hola ${orden.cliente?.nombre || ""}, le saluda el equipo técnico de TecnoSmart VZL. Estamos coordinando la misión ${orden.numero} (${orden.tipo_servicio || "Instalación"}).`;
+    const waMsg = `Hola ${orden.cliente?.nombre || ""}, le saluda el equipo técnico de TecnoSmart VZL. Estamos coordinando la misión ${orden.numero} (${orden.tipo_servicio || tipoCfg.label}).`;
     const waUrl = cleanPhone ? `https://wa.me/${cleanPhone.startsWith("58") ? cleanPhone : "58" + cleanPhone.replace(/^0+/, "")}?text=${encodeURIComponent(waMsg)}` : null;
-    const mapUrl = orden.direccion_obra ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(orden.direccion_obra)}` : null;
+    const mapUrl = orden.ubicacion_url
+      ? orden.ubicacion_url
+      : orden.direccion_obra
+      ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(orden.direccion_obra)}`
+      : null;
 
     return (
       <div
-        className="bg-[#131318] rounded-2xl p-4 border border-[#22222c] cursor-pointer hover:border-[var(--ts-red)] transition-all group relative shadow-md"
+        className={`bg-[#131318] rounded-2xl p-4 border cursor-pointer hover:border-[var(--ts-red)] transition-all group relative shadow-md ${
+          atrasada ? "border-red-500/60 ring-1 ring-red-500/20" : "border-[#22222c]"
+        }`}
         onClick={() => abrirDetalle(orden)}
       >
-        <div className="flex items-center justify-between mb-2">
-          <span className="text-xs font-mono font-bold text-[#a5a5b2]">{orden.numero}</span>
-          <div className="flex items-center gap-1.5">
-            <span className={`w-2 h-2 rounded-full ${prioridadCfg.dot}`} title={prioridadCfg.label} />
+        <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-xs font-mono font-bold text-[#a5a5b2]">{orden.numero}</span>
+            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${tipoCfg.badgeClass}`}>
+              {tipoCfg.emoji} {tipoCfg.label}
+            </span>
+            {atrasada && (
+              <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-red-500/20 text-red-400 border border-red-500/40">
+                Atrasada
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#1c1c24] border border-[#2a2a36] ${prioridadCfg.color}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${prioridadCfg.dot}`} />
+              {prioridadCfg.label}
+            </span>
             <span className={`text-[11px] px-2 py-0.5 rounded-full font-bold ${estadoCfg.bg} ${estadoCfg.color}`}>
               <EstadoIcon className="inline w-3 h-3 mr-1" />
               {estadoCfg.label}
@@ -696,74 +877,110 @@ export default function OrdenesTrabajoManager() {
           </div>
         </div>
 
+        {incoherente && (
+          <div className="flex items-center gap-1.5 text-[10px] font-bold text-amber-400 bg-amber-500/10 border border-amber-500/30 px-2.5 py-1 rounded-lg mb-2">
+            <AlertTriangle className="w-3 h-3 shrink-0" />
+            <span>Fecha futura: revisar estado «En Ejecución»</span>
+          </div>
+        )}
+
+        {/* Fecha y Hora */}
+        <div className={`flex items-center gap-1.5 text-[11px] font-semibold mb-2 ${atrasada ? "text-red-400" : "text-amber-400"}`}>
+          <Calendar className="w-3.5 h-3.5 shrink-0" />
+          <span>{formatFechaHoraCorta(fechaRef)}</span>
+        </div>
+
         {orden.tipo_servicio && (
           <div className="text-xs font-black text-[var(--ts-red)] uppercase tracking-wider mb-1">{orden.tipo_servicio}</div>
         )}
 
-        {orden.cliente?.nombre && (
-          <p className="text-sm font-bold text-white line-clamp-1 mb-1">{orden.cliente.nombre}</p>
-        )}
+        <p className="text-sm font-bold text-white line-clamp-1 mb-1">
+          {orden.cliente?.nombre || "Cliente por definir"}
+        </p>
 
-        <p className="text-xs text-[#a5a5b2] line-clamp-2 mb-3">{orden.descripcion_alcance || "Sin descripción"}</p>
+        <p className="text-xs text-[#a5a5b2] line-clamp-2 mb-2">{orden.descripcion_alcance || "Sin descripción"}</p>
 
-        {orden.direccion_obra && (
-          <div className="flex items-center gap-1.5 text-xs text-[#a5a5b2] mb-3 bg-[#0e0e12] p-2 rounded-xl border border-[#22222c]">
-            <MapPin className="w-3.5 h-3.5 shrink-0 text-[var(--ts-red)]" />
-            <span className="truncate">{orden.direccion_obra}</span>
+        {orden.tipo_mision === "visita" && orden.resultado_visita && (
+          <div className="text-[11px] font-semibold text-purple-300 bg-purple-500/10 border border-purple-500/30 px-2.5 py-1 rounded-lg mb-2">
+            Resultado: {RESULTADO_VISITA_LABELS[orden.resultado_visita] || orden.resultado_visita}
           </div>
         )}
 
-        {/* Barra de Contacto y Navegación Rápida de Campo (Targets táctiles 44-48px) */}
-        <div className="grid grid-cols-3 gap-1.5 pt-2 mb-3 border-t border-[#22222c]" onClick={(e) => e.stopPropagation()}>
-          {clienteTel ? (
-            <a
-              href={`tel:${clienteTel}`}
-              className="h-10 rounded-xl bg-[#16161f] hover:bg-[#22222c] border border-[#22222c] flex items-center justify-center gap-1 text-[11px] font-bold text-emerald-400 active:scale-95 transition-all"
-              title="Llamar al cliente"
-            >
-              <Phone className="w-3.5 h-3.5" />
-              <span>Llamar</span>
-            </a>
-          ) : (
-            <div className="h-10 rounded-xl bg-[#16161f]/50 border border-[#22222c]/50 flex items-center justify-center text-[10px] text-[#6e6e78]">
-              Sin Tel
-            </div>
-          )}
-
-          {waUrl ? (
-            <a
-              href={waUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="h-10 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-600/30 flex items-center justify-center gap-1 text-[11px] font-bold text-emerald-400 active:scale-95 transition-all"
-              title="Abrir WhatsApp"
-            >
-              <MessageSquare className="w-3.5 h-3.5" />
-              <span>WhatsApp</span>
-            </a>
-          ) : (
-            <div className="h-10 rounded-xl bg-[#16161f]/50 border border-[#22222c]/50 flex items-center justify-center text-[10px] text-[#6e6e78]">
-              Sin WA
-            </div>
-          )}
-
-          {mapUrl ? (
-            <a
-              href={mapUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="h-10 rounded-xl bg-blue-600/15 hover:bg-blue-600/25 border border-blue-600/30 flex items-center justify-center gap-1 text-[11px] font-bold text-blue-400 active:scale-95 transition-all"
-              title="Abrir GPS"
-            >
-              <Navigation className="w-3.5 h-3.5" />
-              <span>GPS</span>
-            </a>
-          ) : (
-            <div className="h-10 rounded-xl bg-[#16161f]/50 border border-[#22222c]/50 flex items-center justify-center text-[10px] text-[#6e6e78]">
-              Sin Mapa
-            </div>
-          )}
+        {/* Líder y Ayudantes */}
+        <div className="flex items-center gap-1.5 text-[11px] text-[#c4c4cf] mb-2.5 bg-[#181820] px-2.5 py-1.5 rounded-xl border border-[#262632]">
+          <HardHat className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+          <span className="truncate">
+            {orden.tecnico_lider?.nombre ? (
+              <>
+                <strong>{orden.tecnico_lider.nombre}</strong>
+                {orden.ayudantes_nombres && orden.ayudantes_nombres.length > 0
+                  ? ` + ${orden.ayudantes_nombres.join(", ")}`
+                  : ""}
+              </>
+            ) : (
+              <span className="text-amber-400 font-semibold">Sin asignar</span>
+            )}
+          </span>
         </div>
+
+        {dirCorta.texto && (
+          <div className="flex items-center gap-1.5 text-xs text-[#a5a5b2] mb-3 bg-[#0e0e12] p-2 rounded-xl border border-[#22222c]">
+            <MapPin className="w-3.5 h-3.5 shrink-0 text-[var(--ts-red)]" />
+            <span className="truncate">{dirCorta.texto}</span>
+          </div>
+        )}
+
+        {/* Barra de Contacto y Navegación Rápida de Campo (sin acciones muertas) */}
+        {(clienteTel || waUrl || mapUrl || puedeCrear) && (
+          <div className="flex items-center gap-1.5 pt-2 mb-3 border-t border-[#22222c]" onClick={(e) => e.stopPropagation()}>
+            {clienteTel && (
+              <a
+                href={`tel:${clienteTel}`}
+                className="flex-1 h-11 rounded-xl bg-[#16161f] hover:bg-[#22222c] border border-[#22222c] flex items-center justify-center gap-1 text-xs font-bold text-emerald-400 active:scale-95 transition-all"
+                title="Llamar al cliente"
+              >
+                <Phone className="w-4 h-4" />
+                <span>Llamar</span>
+              </a>
+            )}
+
+            {waUrl && (
+              <a
+                href={waUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 h-11 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-600/30 flex items-center justify-center gap-1 text-xs font-bold text-emerald-400 active:scale-95 transition-all"
+                title="Abrir WhatsApp"
+              >
+                <MessageSquare className="w-4 h-4" />
+                <span>WhatsApp</span>
+              </a>
+            )}
+
+            {mapUrl ? (
+              <a
+                href={mapUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 h-11 rounded-xl bg-blue-600/15 hover:bg-blue-600/25 border border-blue-600/30 flex items-center justify-center gap-1 text-xs font-bold text-blue-400 active:scale-95 transition-all"
+                title="Abrir GPS"
+              >
+                <Navigation className="w-4 h-4" />
+                <span>Mapa</span>
+              </a>
+            ) : puedeCrear ? (
+              <button
+                type="button"
+                onClick={() => abrirEditar(orden)}
+                className="flex-1 h-11 rounded-xl bg-[#16161f] hover:bg-[#22222c] border border-dashed border-[#343446] flex items-center justify-center gap-1 text-[11px] font-bold text-[#a5a5b2] hover:text-white active:scale-95 transition-all"
+                title="Agregar ubicación"
+              >
+                <MapPin className="w-3.5 h-3.5 text-[var(--ts-red)]" />
+                <span>+ Ubicación</span>
+              </button>
+            ) : null}
+          </div>
+        )}
 
         {/* Acciones de Flujo de Trabajo en Campo */}
         <div className="flex items-center gap-2 pt-1" onClick={(e) => e.stopPropagation()}>
@@ -868,22 +1085,42 @@ export default function OrdenesTrabajoManager() {
         </thead>
         <tbody>
           {ordenesFiltradas.map(o => {
-            const estadoCfg = ESTADOS_CONFIG[o.estado];
-            const prioridadCfg = PRIORIDAD_CONFIG[o.prioridad];
+            const estadoCfg = ESTADOS_CONFIG[o.estado] || ESTADOS_CONFIG.pendiente;
+            const prioridadCfg = PRIORIDAD_CONFIG[o.prioridad] || PRIORIDAD_CONFIG.normal;
+            const atrasada = esOrdenAtrasada(o);
             return (
-              <tr key={o.id} className="border-b ts-border hover:bg-[var(--ts-surface-2)] transition-colors">
-                <td className="py-2.5 px-3 font-mono font-bold ts-text">{o.numero}</td>
+              <tr key={o.id} className={`border-b ts-border hover:bg-[var(--ts-surface-2)] transition-colors ${atrasada ? "bg-red-500/5" : ""}`}>
+                <td className="py-2.5 px-3 font-mono font-bold ts-text">
+                  <div className="flex items-center gap-1.5">
+                    <span>{o.numero}</span>
+                    {atrasada && (
+                      <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-red-500/20 text-red-400 border border-red-500/30">
+                        Atrasada
+                      </span>
+                    )}
+                  </div>
+                </td>
                 <td className="py-2.5 px-3 text-[var(--ts-red)] font-medium">{o.tipo_servicio || "—"}</td>
                 <td className="py-2.5 px-3 ts-text font-medium">{o.cliente?.nombre || "—"}</td>
-                <td className="py-2.5 px-3 ts-text-muted">{o.tecnico_lider?.nombre || <span className="italic">Sin asignar</span>}</td>
+                <td className="py-2.5 px-3 ts-text-muted">
+                  {o.tecnico_lider?.nombre ? (
+                    <span>
+                      {o.tecnico_lider.nombre}
+                      {o.ayudantes_nombres && o.ayudantes_nombres.length > 0 ? ` + ${o.ayudantes_nombres.join(", ")}` : ""}
+                    </span>
+                  ) : (
+                    <span className="italic text-amber-400">Sin asignar</span>
+                  )}
+                </td>
                 <td className="py-2.5 px-3">
-                  <span className={`px-2 py-0.5 rounded-full text-xs ${
-                    o.tipo_flujo === "con_inspeccion"
-                      ? "bg-purple-100 dark:bg-purple-900/20 text-purple-600"
-                      : "bg-cyan-100 dark:bg-cyan-900/20 text-cyan-600"
-                  }`}>
-                    {o.tipo_flujo === "con_inspeccion" ? "Insp." : "Directa"}
-                  </span>
+                  {(() => {
+                    const tc = getTipoMisionConfig(o.tipo_mision);
+                    return (
+                      <span className={`px-2 py-0.5 rounded-full text-xs border ${tc.badgeClass}`}>
+                        {tc.emoji} {tc.label}
+                      </span>
+                    );
+                  })()}
                 </td>
                 <td className="py-2.5 px-3">
                   <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${estadoCfg.bg} ${estadoCfg.color}`}>
@@ -896,8 +1133,8 @@ export default function OrdenesTrabajoManager() {
                     <span className={prioridadCfg.color}>{prioridadCfg.label}</span>
                   </div>
                 </td>
-                <td className="py-2.5 px-3 ts-text-muted">
-                  {o.fecha_ejecucion ? new Date(o.fecha_ejecucion).toLocaleDateString("es-VE") : "—"}
+                <td className={`py-2.5 px-3 ${atrasada ? "text-red-400 font-bold" : "ts-text-muted"}`}>
+                  {formatFechaHoraCorta(o.fecha_ejecucion || o.fecha_visita)}
                 </td>
                 <td className="py-2.5 px-3 text-right">
                   <div className="flex items-center justify-end gap-1">
@@ -1045,6 +1282,12 @@ export default function OrdenesTrabajoManager() {
   const renderModalDetalle = () => {
     if (!ordenActual) return null;
     const estadoCfg = ESTADOS_CONFIG[ordenActual.estado];
+    const tipoCfg = getTipoMisionConfig(ordenActual.tipo_mision);
+    const incoherente = esEstadoIncoherenteConFecha(
+      ordenActual.estado,
+      ordenActual.fecha_ejecucion,
+      ordenActual.fecha_visita
+    );
 
     return (
       <div
@@ -1056,13 +1299,16 @@ export default function OrdenesTrabajoManager() {
         <div className="ts-surface rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto shadow-2xl border ts-border">
           <div className="flex items-start justify-between p-6 border-b ts-border">
             <div>
-              <div className="flex items-center gap-2 mb-1">
+              <div className="flex items-center gap-2 mb-1 flex-wrap">
                 <span className="font-mono text-sm ts-text-muted">{ordenActual.numero}</span>
+                <span className={`text-xs px-2 py-0.5 rounded-full font-bold border ${tipoCfg.badgeClass}`}>
+                  {tipoCfg.emoji} {tipoCfg.label}
+                </span>
                 <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${estadoCfg.bg} ${estadoCfg.color}`}>
                   {estadoCfg.label}
                 </span>
               </div>
-              <h2 className="text-lg font-black ts-text">{ordenActual.tipo_servicio || "Orden de Trabajo"}</h2>
+              <h2 className="text-lg font-black ts-text">{ordenActual.tipo_servicio || "Misión"}</h2>
               {ordenActual.cliente?.nombre && (
                 <p className="text-sm ts-text-muted">{ordenActual.cliente.nombre}</p>
               )}
@@ -1073,13 +1319,52 @@ export default function OrdenesTrabajoManager() {
           </div>
 
           <div className="p-6 space-y-4">
+            {incoherente && (
+              <div className="flex items-center gap-2 text-xs font-bold text-amber-400 bg-amber-500/10 border border-amber-500/30 p-3 rounded-xl">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>Esta misión tiene fecha programada futura pero figura «En Ejecución». Revisa el estado o la fecha.</span>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3 text-sm">
-              <InfoField label="Tipo de Flujo" value={ordenActual.tipo_flujo === "con_inspeccion" ? "Con Inspección Previa" : "Ejecución Directa"} />
+              <InfoField label="Tipo de Misión" value={`${tipoCfg.emoji} ${tipoCfg.label}`} />
               <InfoField label="Prioridad" value={PRIORIDAD_CONFIG[ordenActual.prioridad].label} />
               <InfoField label="Tipo de Servicio" value={ordenActual.tipo_servicio || "—"} />
-              <InfoField label="Técnico Líder" value={ordenActual.tecnico_lider?.nombre || "Sin asignar"} />
-              {ordenActual.fecha_visita && <InfoField label="Fecha Visita" value={new Date(ordenActual.fecha_visita).toLocaleDateString("es-VE")} />}
-              {ordenActual.fecha_ejecucion && <InfoField label="Fecha Ejecución" value={new Date(ordenActual.fecha_ejecucion).toLocaleDateString("es-VE")} />}
+              <InfoField
+                label="Cuadrilla"
+                value={
+                  ordenActual.tecnico_lider?.nombre
+                    ? `${ordenActual.tecnico_lider.nombre}${
+                        ordenActual.ayudantes_nombres && ordenActual.ayudantes_nombres.length > 0
+                          ? ` + ${ordenActual.ayudantes_nombres.join(", ")}`
+                          : ""
+                      }`
+                    : "Sin asignar"
+                }
+              />
+              {ordenActual.fecha_visita && <InfoField label="Fecha Visita" value={formatFechaHoraCorta(ordenActual.fecha_visita)} />}
+              {ordenActual.fecha_ejecucion && <InfoField label="Fecha Ejecución" value={formatFechaHoraCorta(ordenActual.fecha_ejecucion)} />}
+              {ordenActual.tipo_mision === "visita" && ordenActual.resultado_visita && (
+                <InfoField
+                  label="Resultado de Visita"
+                  value={RESULTADO_VISITA_LABELS[ordenActual.resultado_visita] || ordenActual.resultado_visita}
+                />
+              )}
+              {ordenActual.fecha_seguimiento && (
+                <InfoField label="Fecha Seguimiento" value={ordenActual.fecha_seguimiento} />
+              )}
+              {ordenActual.cobro_estado && ordenActual.cobro_estado !== "no_aplica" && (
+                <InfoField
+                  label="Estado de Cobro"
+                  value={COBRO_ESTADO_LABELS[ordenActual.cobro_estado] || ordenActual.cobro_estado}
+                />
+              )}
+              {(ordenActual.contacto_sitio || ordenActual.telefono_contacto) && (
+                <InfoField
+                  label="Contacto en sitio"
+                  value={[ordenActual.contacto_sitio, ordenActual.telefono_contacto].filter(Boolean).join(" · ")}
+                />
+              )}
             </div>
 
             {ordenActual.descripcion_alcance && (
@@ -1089,10 +1374,24 @@ export default function OrdenesTrabajoManager() {
               </div>
             )}
 
-            {ordenActual.direccion_obra && (
-              <div className="flex items-start gap-2">
-                <MapPin className="w-4 h-4 text-[var(--ts-red)] mt-0.5 shrink-0" />
-                <p className="text-sm ts-text">{ordenActual.direccion_obra}</p>
+            {(ordenActual.direccion_obra || ordenActual.ubicacion_url) && (
+              <div className="space-y-1.5 bg-[var(--ts-surface-2)] p-3 rounded-lg">
+                {ordenActual.direccion_obra && (
+                  <div className="flex items-start gap-2">
+                    <MapPin className="w-4 h-4 text-[var(--ts-red)] mt-0.5 shrink-0" />
+                    <p className="text-sm ts-text break-all">{ordenActual.direccion_obra}</p>
+                  </div>
+                )}
+                {ordenActual.ubicacion_url && (
+                  <a
+                    href={ordenActual.ubicacion_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-400 hover:underline"
+                  >
+                    <Navigation className="w-3.5 h-3.5" /> Abrir pin en Google Maps
+                  </a>
+                )}
               </div>
             )}
 
@@ -1100,6 +1399,28 @@ export default function OrdenesTrabajoManager() {
               <div>
                 <p className="text-xs font-bold ts-text-muted uppercase mb-1">Notas Internas</p>
                 <p className="text-sm ts-text-muted italic bg-[var(--ts-surface-2)] p-3 rounded-lg">{ordenActual.notas_internas}</p>
+              </div>
+            )}
+
+            {/* Historial de eventos */}
+            {eventosDetalle.length > 0 && (
+              <div>
+                <p className="text-xs font-bold ts-text-muted uppercase mb-2">Historial de Eventos</p>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  {eventosDetalle.map((ev) => (
+                    <div key={ev.id} className="text-xs flex items-start justify-between gap-2 p-2 rounded-lg bg-[var(--ts-surface-2)] border ts-border">
+                      <div className="min-w-0">
+                        <span className="font-bold ts-text">{ev.descripcion || ev.tipo_evento}</span>
+                        {ev.usuario_nombre && (
+                          <span className="ts-text-muted"> · {ev.usuario_nombre}</span>
+                        )}
+                      </div>
+                      <span className="text-[10px] ts-text-muted shrink-0">
+                        {new Date(ev.created_at).toLocaleString("es-VE", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -1329,6 +1650,54 @@ export default function OrdenesTrabajoManager() {
             </div>
           )}
 
+          {/* Tipo de Misión (en edición) */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {(Object.keys(TIPOS_MISION_CONFIG) as TipoMision[]).map((k) => {
+              const cfg = TIPOS_MISION_CONFIG[k];
+              return (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setForm((f) => ({ ...f, tipo_mision: k }))}
+                  className={`min-h-[44px] px-2.5 py-2 rounded-xl border text-xs font-bold transition-all ${
+                    form.tipo_mision === k
+                      ? "border-[var(--ts-red)] bg-red-500/10 text-[var(--ts-red)]"
+                      : "ts-border ts-text-muted"
+                  }`}
+                >
+                  {cfg.emoji} {cfg.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {form.tipo_mision === "visita" && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-bold ts-text-muted uppercase mb-1 block">Resultado de Visita</label>
+                <select
+                  value={form.resultado_visita}
+                  onChange={(e) => setForm((f) => ({ ...f, resultado_visita: e.target.value }))}
+                  className="w-full text-base sm:text-xs min-h-[44px] sm:min-h-0 rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text px-3 py-2 focus:outline-none"
+                >
+                  <option value="">Sin resultado aún</option>
+                  {(Object.keys(RESULTADO_VISITA_LABELS) as ResultadoVisita[]).map((r) => (
+                    <option key={r} value={r}>{RESULTADO_VISITA_LABELS[r]}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-bold ts-text-muted uppercase mb-1 block">Fecha Seguimiento</label>
+                <input
+                  type="date"
+                  value={form.fecha_seguimiento}
+                  onChange={(e) => setForm((f) => ({ ...f, fecha_seguimiento: e.target.value }))}
+                  className="w-full text-base sm:text-xs min-h-[44px] sm:min-h-0 rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text px-3 py-2 focus:outline-none"
+                />
+              </div>
+            </div>
+          )}
+
           {/* Tipo de Flujo */}
           <div>
             <label className="text-xs font-bold ts-text-muted uppercase mb-2 block">Tipo de Flujo de Trabajo</label>
@@ -1474,12 +1843,12 @@ export default function OrdenesTrabajoManager() {
               value={form.direccion_obra}
               onChange={e => setForm(f => ({ ...f, direccion_obra: e.target.value }))}
               placeholder="Av. Principal, Edif. X, Sector Y, Ciudad"
-              className="w-full text-xs rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text px-3 py-2 focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)]"
+              className="w-full text-base sm:text-xs rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text px-3 py-2.5 focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)]"
             />
           </div>
 
           {/* Fechas */}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {form.tipo_flujo === "con_inspeccion" && (
               <div>
                 <label className="text-xs font-bold ts-text-muted uppercase mb-1 block">Fecha Visita Técnica</label>
@@ -1487,7 +1856,7 @@ export default function OrdenesTrabajoManager() {
                   type="datetime-local"
                   value={form.fecha_visita}
                   onChange={e => setForm(f => ({ ...f, fecha_visita: e.target.value }))}
-                  className="w-full text-xs rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text px-3 py-2 focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)]"
+                  className="w-full text-base sm:text-xs rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text px-3 py-2.5 focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)]"
                 />
               </div>
             )}
@@ -1497,7 +1866,7 @@ export default function OrdenesTrabajoManager() {
                 type="datetime-local"
                 value={form.fecha_ejecucion}
                 onChange={e => setForm(f => ({ ...f, fecha_ejecucion: e.target.value }))}
-                className="w-full text-xs rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text px-3 py-2 focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)]"
+                className="w-full text-base sm:text-xs rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text px-3 py-2.5 focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)]"
               />
             </div>
           </div>
@@ -1509,7 +1878,7 @@ export default function OrdenesTrabajoManager() {
               <select
                 value={form.estado}
                 onChange={e => setForm(f => ({ ...f, estado: e.target.value as OrdenTrabajo["estado"] }))}
-                className="w-full text-xs rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text px-3 py-2 focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)]"
+                className="w-full text-base sm:text-xs rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text px-3 py-2.5 focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)]"
               >
                 {ESTADOS_FLUJO.map(e => (
                   <option key={e} value={e}>{ESTADOS_CONFIG[e].label}</option>
@@ -1526,7 +1895,7 @@ export default function OrdenesTrabajoManager() {
               onChange={e => setForm(f => ({ ...f, notas_internas: e.target.value }))}
               placeholder="Notas para el equipo técnico..."
               rows={2}
-              className="w-full text-xs rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text px-3 py-2 resize-none focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)]"
+              className="w-full text-base sm:text-xs rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text px-3 py-2.5 resize-none focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)]"
             />
           </div>
         </div>
@@ -1535,7 +1904,7 @@ export default function OrdenesTrabajoManager() {
           <button
             type="button"
             onClick={() => ordenActual ? setModal("detalle") : setModal(null)}
-            className="text-xs px-4 py-2 rounded-lg border ts-border ts-text-muted hover:bg-[var(--ts-surface-2)] transition-colors"
+            className="min-h-[44px] text-xs px-4 py-2 rounded-lg border ts-border ts-text-muted hover:bg-[var(--ts-surface-2)] transition-colors"
           >
             {ordenActual ? "Volver" : "Cancelar"}
           </button>
@@ -1543,7 +1912,7 @@ export default function OrdenesTrabajoManager() {
             type="button"
             onClick={guardarOrden}
             disabled={saving || !form.tipo_servicio}
-            className="flex items-center gap-2 text-xs px-4 py-2 rounded-lg bg-[var(--ts-red)] text-white hover:bg-red-700 transition-colors disabled:opacity-50 font-bold"
+            className="min-h-[44px] flex items-center gap-2 text-xs px-4 py-2 rounded-lg bg-[var(--ts-red)] text-white hover:bg-red-700 transition-colors disabled:opacity-50 font-bold"
           >
             {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
             {ordenActual ? "Guardar Cambios" : "Crear Orden"}
@@ -1557,7 +1926,7 @@ export default function OrdenesTrabajoManager() {
   return (
     <div className="p-4 md:p-6 space-y-4">
       {/* Banner de la Comunidad para Técnicos Aliados */}
-      {esTecnicoAliado ? (
+      {esTecnicoAliado && (
         <div className="p-4 bg-gradient-to-r from-[#1c1c24] via-[var(--ts-surface)] to-[var(--ts-surface)] border border-[#282836] rounded-2xl flex flex-col md:flex-row items-start md:items-center justify-between gap-3 shadow-md animate-in fade-in">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-[var(--ts-red)]/15 border border-[var(--ts-red)]/30 flex items-center justify-center text-[var(--ts-red)] shrink-0">
@@ -1580,41 +1949,25 @@ export default function OrdenesTrabajoManager() {
             <span>Próx. Taller: Fibra & Starlink (Sábado)</span>
           </div>
         </div>
-      ) : (
-        /* Banner BETA */
-        <div className="flex items-start gap-3 px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-900/15 border border-amber-200 dark:border-amber-800/40">
-          <span className="text-amber-500 text-lg leading-none shrink-0">⚗️</span>
-          <div className="flex-1 min-w-0">
-            <p className="text-xs font-black text-amber-700 dark:text-amber-400 uppercase tracking-wide">
-              Módulo en Beta — Úsalo con precaución
-            </p>
-            <p className="text-xs text-amber-600 dark:text-amber-500 mt-0.5 leading-relaxed">
-              Gestión completa de Órdenes de Trabajo, precarga desde Cotizaciones Aprobadas/Facturas, y Papelera de seguridad de 30 días para Administradores.
-            </p>
-          </div>
-          <span className="shrink-0 text-[9px] font-black uppercase px-2 py-1 rounded-full bg-amber-200 dark:bg-amber-800/50 text-amber-700 dark:text-amber-400 tracking-widest">
-            BETA
-          </span>
-        </div>
       )}
 
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-black ts-text flex items-center gap-2">
-            <Wrench className="w-5 h-5 text-[var(--ts-red)]" /> {esTecnicoAliado ? "Mis Obras & Clientes" : "Órdenes de Trabajo"}
+            <Wrench className="w-5 h-5 text-[var(--ts-red)]" /> {esTecnicoAliado ? "Mis Obras & Clientes" : "Misiones"}
           </h1>
           <p className="text-xs ts-text-muted mt-0.5">
             {esTecnicoAliado
               ? `${ordenes.length} obra${ordenes.length !== 1 ? "s" : ""} registrada${ordenes.length !== 1 ? "s" : ""} en tu cuaderno digital de campo`
-              : `${ordenes.length} orden${ordenes.length !== 1 ? "es" : ""} activas${esAdmin && papelera.length > 0 ? ` · ${papelera.length} en papelera` : ""}`}
+              : `${ordenes.length} misión${ordenes.length !== 1 ? "es" : ""} activa${ordenes.length !== 1 ? "s" : ""}${esAdmin && papelera.length > 0 ? ` · ${papelera.length} en papelera` : ""}`}
           </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
           <button
             onClick={cargarOrdenes}
-            className="p-2 rounded-lg border ts-border ts-text-muted hover:bg-[var(--ts-surface-2)] transition-colors"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center p-2 rounded-lg border ts-border ts-text-muted hover:bg-[var(--ts-surface-2)] transition-colors"
             title="Recargar"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
@@ -1624,7 +1977,7 @@ export default function OrdenesTrabajoManager() {
           <div className="flex rounded-lg border ts-border overflow-hidden p-0.5 bg-[var(--ts-surface-2)]">
             <button
               onClick={() => setVista("kanban")}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md transition-all ${
+              className={`min-h-[40px] flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md transition-all ${
                 vista === "kanban" ? "bg-[var(--ts-surface)] ts-text shadow-xs" : "ts-text-muted hover:ts-text"
               }`}
             >
@@ -1634,7 +1987,7 @@ export default function OrdenesTrabajoManager() {
 
             <button
               onClick={() => setVista("lista")}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md transition-all ${
+              className={`min-h-[40px] flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md transition-all ${
                 vista === "lista" ? "bg-[var(--ts-surface)] ts-text shadow-xs" : "ts-text-muted hover:ts-text"
               }`}
             >
@@ -1645,7 +1998,7 @@ export default function OrdenesTrabajoManager() {
             {esAdmin && (
               <button
                 onClick={() => setVista("papelera")}
-                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md transition-all ${
+                className={`min-h-[40px] flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md transition-all ${
                   vista === "papelera"
                     ? "bg-red-50 text-red-600 dark:bg-red-950/30 dark:text-red-400 shadow-xs"
                     : "text-gray-400 hover:text-red-500"
@@ -1666,33 +2019,56 @@ export default function OrdenesTrabajoManager() {
           {puedeCrear && (
             <button
               onClick={abrirNueva}
-              className="flex items-center gap-2 text-xs px-3 py-2 rounded-lg bg-[var(--ts-red)] text-white hover:bg-red-700 transition-colors font-bold shadow-xs"
+              className="min-h-[44px] flex items-center gap-2 text-xs px-4 py-2 rounded-lg bg-[var(--ts-red)] text-white hover:bg-red-700 transition-colors font-bold shadow-xs"
             >
-              <Plus className="w-3.5 h-3.5" /> {esTecnicoAliado ? "+ Anotar Obra / Cliente" : "Nueva Orden"}
+              <Plus className="w-4 h-4" /> {esTecnicoAliado ? "+ Anotar Obra / Cliente" : "Nueva Misión"}
             </button>
           )}
         </div>
       </div>
 
+      {/* Aviso de acceso restringido por enlace directo */}
+      {accesoDenegadoId && (
+        <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400 text-xs font-bold flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            <span>No tienes permiso para ver esa misión porque no estás asignado como líder ni ayudante.</span>
+          </div>
+          <button type="button" onClick={() => setAccesoDenegadoId(false)} className="p-1 hover:opacity-75">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Barra de Filtros y Búsqueda */}
       <div className="flex flex-wrap gap-2">
-        <div className="relative">
-          <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 ts-text-muted" />
+        <div className="relative flex-1 min-w-[200px] sm:flex-none">
+          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 ts-text-muted" />
           <input
             type="text"
             value={query}
             onChange={e => setQuery(e.target.value)}
-            placeholder={vista === "papelera" ? "Buscar en papelera..." : "Buscar orden, cliente, servicio..."}
-            className="text-xs pl-8 pr-3 py-2 rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)] w-64"
+            placeholder={vista === "papelera" ? "Buscar en papelera..." : "Buscar misión, cliente, servicio..."}
+            className="text-base sm:text-xs min-h-[44px] sm:min-h-0 pl-9 pr-3 py-2 rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)] w-full sm:w-64"
           />
         </div>
 
         {vista !== "papelera" && (
           <>
             <select
+              value={filtroTipoMision}
+              onChange={e => setFiltroTipoMision(e.target.value)}
+              className="text-base sm:text-xs min-h-[44px] sm:min-h-0 px-3 py-2 rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text focus:outline-none"
+            >
+              <option value="todos">Todos los tipos</option>
+              {(Object.keys(TIPOS_MISION_CONFIG) as TipoMision[]).map(t => (
+                <option key={t} value={t}>{TIPOS_MISION_CONFIG[t].emoji} {TIPOS_MISION_CONFIG[t].label}</option>
+              ))}
+            </select>
+            <select
               value={filtroEstado}
               onChange={e => setFiltroEstado(e.target.value)}
-              className="text-xs px-3 py-2 rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text focus:outline-none"
+              className="text-base sm:text-xs min-h-[44px] sm:min-h-0 px-3 py-2 rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text focus:outline-none"
             >
               <option value="todos">Todos los estados</option>
               {ESTADOS_FLUJO.map(e => (
@@ -1702,23 +2078,33 @@ export default function OrdenesTrabajoManager() {
             <select
               value={filtroServicio}
               onChange={e => setFiltroServicio(e.target.value)}
-              className="text-xs px-3 py-2 rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text focus:outline-none"
+              className="text-base sm:text-xs min-h-[44px] sm:min-h-0 px-3 py-2 rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text focus:outline-none"
             >
               <option value="todos">Todos los servicios</option>
               {TIPOS_SERVICIO.map(t => <option key={t} value={t}>{t}</option>)}
             </select>
+            {puedeVerTodas && tecnicosFiltro.length > 0 && (
+              <select
+                value={filtroTecnico}
+                onChange={e => setFiltroTecnico(e.target.value)}
+                className="text-base sm:text-xs min-h-[44px] sm:min-h-0 px-3 py-2 rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text focus:outline-none"
+              >
+                <option value="todos">Todos los técnicos</option>
+                {tecnicosFiltro.map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}
+              </select>
+            )}
           </>
         )}
       </div>
 
-      {/* Métricas rápidas (en Kanban y Lista) */}
+      {/* Métricas rápidas (coherentes con columnas y atrasos) */}
       {vista !== "papelera" && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           {[
             { label: "Pendientes", count: ordenes.filter(o => o.estado === "pendiente").length, color: "text-yellow-500" },
+            { label: "Programadas", count: ordenes.filter(o => o.estado === "programado").length, color: "text-blue-500" },
             { label: "En Ejecución", count: ordenes.filter(o => o.estado === "en_ejecucion" || o.estado === "inspeccion").length, color: "text-orange-500" },
-            { label: "Completadas", count: ordenes.filter(o => o.estado === "completado").length, color: "text-green-500" },
-            { label: "Urgentes", count: ordenes.filter(o => o.prioridad === "urgente").length, color: "text-red-500" },
+            { label: "Atrasadas", count: ordenes.filter(o => esOrdenAtrasada(o)).length, color: "text-red-500" },
           ].map(stat => (
             <div key={stat.label} className="ts-surface rounded-xl p-3 border ts-border">
               <div className={`text-2xl font-black ${stat.color}`}>{stat.count}</div>
@@ -1744,7 +2130,31 @@ export default function OrdenesTrabajoManager() {
       )}
 
       {/* ── Modales de Wizard, Cuadrilla, Materiales y Formulario ── */}
-      {(modal === "nueva" || modal === "editar") && renderModalFormulario()}
+      {modal === "nueva" && (
+        <MisionWizardModal
+          clientes={clientes}
+          ordenesExistentes={ordenes}
+          initialData={
+            form.tipo_servicio || form.cliente_id || form.cotizacion_id
+              ? {
+                  tipo_mision: form.tipo_mision,
+                  tipo_servicio: form.tipo_servicio,
+                  cliente_id: form.cliente_id,
+                  descripcion_alcance: form.descripcion_alcance,
+                  direccion_obra: form.direccion_obra,
+                  cotizacion_id: form.cotizacion_id,
+                }
+              : undefined
+          }
+          onClose={() => setModal(null)}
+          onCreated={() => {
+            setModal(null);
+            setForm(FORM_VACIO);
+            cargarOrdenes();
+          }}
+        />
+      )}
+      {modal === "editar" && renderModalFormulario()}
       {modal === "detalle" && ordenActual && renderModalDetalle()}
       {modal === "informe" && ordenActual && (
         <InformeTecnicoWizard

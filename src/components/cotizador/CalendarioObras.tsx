@@ -12,10 +12,20 @@ import {
 import { supabase } from "@/lib/supabase/client";
 import { useUsuario } from "@/hooks/useUsuario";
 import { tienePermiso } from "@/lib/permissions";
+import {
+  getTipoMisionConfig,
+  formatNombreCliente,
+  puedeVerMision,
+  RESULTADO_VISITA_LABELS,
+  ResultadoVisita,
+  TipoMision,
+} from "@/lib/misiones";
 
 interface Evento {
   id: string;
   numero: string;
+  tipo_mision?: TipoMision | null;
+  resultado_visita?: ResultadoVisita | null;
   tipo_servicio: string | null;
   descripcion_alcance: string | null;
   direccion_obra: string | null;
@@ -23,9 +33,22 @@ interface Evento {
   prioridad: string;
   fecha_ejecucion: string | null;
   fecha_visita: string | null;
+  tecnico_lider_id?: string | null;
+  ayudantes?: string[] | null;
   tecnico_lider?: { nombre: string } | null;
   cliente?: { nombre: string } | null;
+  etiquetaAgenda?: "Visita" | "Ejecución" | "Misión";
 }
+
+const ESTADO_LABELS: Record<string, string> = {
+  pendiente: "Pendiente",
+  programado: "Programado",
+  inspeccion: "En Inspección",
+  en_ejecucion: "En Ejecución",
+  pausado: "Pausado",
+  completado: "Completado",
+  cancelado: "Cancelado",
+};
 
 const DIAS_SEMANA = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
 const DIAS_SEMANA_LUNES = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
@@ -47,6 +70,11 @@ export default function CalendarioObras() {
   const { usuario } = useUsuario();
   const permisosUsuario: string[] = usuario?.roles?.permisos || (usuario?.rol_id === "admin" ? ["*"] : []);
   const puedeCrear = tienePermiso(permisosUsuario, "proyectos.crear_ordenes");
+  const puedeVerTodas =
+    usuario?.rol_id === "admin" ||
+    usuario?.rol_id === "gerente" ||
+    usuario?.rol_id === "administrador" ||
+    tienePermiso(permisosUsuario, "proyectos.ver_todas");
 
   const [ordenes, setOrdenes] = useState<Evento[]>([]);
   const [loading, setLoading] = useState(true);
@@ -80,11 +108,11 @@ export default function CalendarioObras() {
 
       const mapaCli: Record<string, string> = {};
       (listaClientes || []).forEach(c => {
-        mapaCli[c.id] = c.empresa ? (c.contacto ? `${c.empresa} (${c.contacto})` : c.empresa) : (c.contacto || "Cliente");
+        mapaCli[c.id] = formatNombreCliente(c.empresa, c.contacto);
       });
 
       const procesados: Evento[] = (ordData as any[])
-        .filter(o => !o.eliminada && !o.eliminada_at)
+        .filter(o => !o.eliminada && !o.eliminada_at && puedeVerMision(o, usuario?.id, puedeVerTodas))
         .map(o => ({
           ...o,
           tecnico_lider: o.tecnico_lider_id && mapaPerf[o.tecnico_lider_id] ? { nombre: mapaPerf[o.tecnico_lider_id] } : null,
@@ -96,28 +124,34 @@ export default function CalendarioObras() {
     }
 
     setLoading(false);
-  }, []);
+  }, [usuario?.id, puedeVerTodas]);
 
   useEffect(() => {
     cargar();
   }, [cargar]);
 
-  // Agrupar eventos por fecha (YYYY-MM-DD)
+  // Agrupar eventos por fecha (YYYY-MM-DD), distinguiendo Visita vs Ejecución
   const eventosPorDia = useMemo(() => {
     const mapa: Record<string, Evento[]> = {};
+    const agregar = (dia: string, ev: Evento) => {
+      if (!mapa[dia]) mapa[dia] = [];
+      if (!mapa[dia].find(x => x.id === ev.id && x.etiquetaAgenda === ev.etiquetaAgenda)) {
+        mapa[dia].push(ev);
+      }
+    };
     ordenes.forEach(o => {
-      // Priorizar fechas reales programadas (ejecución o inspección/visita)
-      const fechas = [o.fecha_ejecucion, o.fecha_visita].filter(Boolean) as string[];
-      // Solo si la orden no tiene ninguna fecha fijada aún, se toma la de creación como referencia
-      const fechasFinales = fechas.length > 0 ? fechas : [(o as any).created_at].filter(Boolean) as string[];
-
-      fechasFinales.forEach(f => {
-        try {
-          const dia = f.slice(0, 10);
-          if (!mapa[dia]) mapa[dia] = [];
-          if (!mapa[dia].find(x => x.id === o.id)) mapa[dia].push(o);
-        } catch (e) {}
-      });
+      if (o.fecha_visita) {
+        agregar(o.fecha_visita.slice(0, 10), { ...o, etiquetaAgenda: "Visita" });
+      }
+      if (o.fecha_ejecucion) {
+        agregar(o.fecha_ejecucion.slice(0, 10), { ...o, etiquetaAgenda: "Ejecución" });
+      }
+      if (!o.fecha_visita && !o.fecha_ejecucion && (o as any).created_at) {
+        agregar(String((o as any).created_at).slice(0, 10), {
+          ...o,
+          etiquetaAgenda: o.tipo_mision === "visita" ? "Visita" : "Ejecución",
+        });
+      }
     });
     return mapa;
   }, [ordenes]);
@@ -211,15 +245,18 @@ export default function CalendarioObras() {
                 {dia}
               </span>
               <div className="space-y-1">
-                {eventos.slice(0, 3).map(e => (
-                  <button
-                    key={e.id}
-                    onClick={() => setSeleccionado(e)}
-                    className={`w-full text-left text-[11px] px-1.5 py-1 rounded-lg border truncate transition-all shadow-2xs font-medium ${ESTADO_COLORES[e.estado] || "bg-gray-100 text-gray-600 border-gray-200"}`}
-                  >
-                    <span className="font-bold">{e.numero}</span> · {e.tipo_servicio || "Obra"}
-                  </button>
-                ))}
+                {eventos.slice(0, 3).map((e, idx) => {
+                  const tc = getTipoMisionConfig(e.tipo_mision);
+                  return (
+                    <button
+                      key={`${e.id}-${e.etiquetaAgenda || idx}`}
+                      onClick={() => setSeleccionado(e)}
+                      className={`w-full text-left text-[11px] px-1.5 py-1 rounded-lg border truncate transition-all shadow-2xs font-medium ${ESTADO_COLORES[e.estado] || "bg-gray-100 text-gray-600 border-gray-200"}`}
+                    >
+                      <span className="font-bold">{tc.emoji} {e.etiquetaAgenda || tc.label}</span> · {e.numero}
+                    </button>
+                  );
+                })}
                 {eventos.length > 3 && (
                   <p className="text-[10px] ts-text-muted pl-1">+{eventos.length - 3} más</p>
                 )}
@@ -265,19 +302,24 @@ export default function CalendarioObras() {
 
               {/* Lista de eventos del día */}
               <div className="flex-1 space-y-1.5 overflow-y-auto">
-                {eventos.map(e => (
-                  <button
-                    key={e.id}
-                    onClick={() => setSeleccionado(e)}
-                    className={`w-full text-left p-2 rounded-xl border transition-all text-xs shadow-2xs ${ESTADO_COLORES[e.estado] || "bg-gray-100 text-gray-600 border-gray-200"}`}
-                  >
-                    <div className="font-black text-[11px] truncate">{e.numero}</div>
-                    <div className="text-[10px] font-medium truncate">{e.tipo_servicio || "Obra"}</div>
-                    {e.cliente?.nombre && (
-                      <div className="text-[9px] opacity-80 truncate mt-0.5">{e.cliente.nombre}</div>
-                    )}
-                  </button>
-                ))}
+                {eventos.map((e, idx) => {
+                  const tc = getTipoMisionConfig(e.tipo_mision);
+                  return (
+                    <button
+                      key={`${e.id}-${e.etiquetaAgenda || idx}`}
+                      onClick={() => setSeleccionado(e)}
+                      className={`w-full text-left p-2 rounded-xl border transition-all text-xs shadow-2xs ${ESTADO_COLORES[e.estado] || "bg-gray-100 text-gray-600 border-gray-200"}`}
+                    >
+                      <div className="font-black text-[11px] truncate">
+                        {tc.emoji} {e.etiquetaAgenda || tc.label} · {e.numero}
+                      </div>
+                      <div className="text-[10px] font-medium truncate">{e.tipo_servicio || "Misión"}</div>
+                      {e.cliente?.nombre && (
+                        <div className="text-[9px] opacity-80 truncate mt-0.5">{e.cliente.nombre}</div>
+                      )}
+                    </button>
+                  );
+                })}
 
                 {eventos.length === 0 && (
                   <div className="h-24 flex items-center justify-center text-[11px] ts-text-muted italic border border-dashed ts-border rounded-xl">
@@ -314,9 +356,24 @@ export default function CalendarioObras() {
           </button>
         </div>
 
-        <span className={`inline-block text-[10px] font-black uppercase px-2.5 py-1 rounded-full border ${ESTADO_COLORES[seleccionado.estado]}`}>
-          {seleccionado.estado}
-        </span>
+        <div className="flex flex-wrap gap-1.5 items-center">
+          {(() => {
+            const tc = getTipoMisionConfig(seleccionado.tipo_mision);
+            return (
+              <span className={`inline-block text-[10px] font-black uppercase px-2.5 py-1 rounded-full border ${tc.badgeClass}`}>
+                {tc.emoji} {tc.label}
+              </span>
+            );
+          })()}
+          <span className={`inline-block text-[10px] font-black uppercase px-2.5 py-1 rounded-full border ${ESTADO_COLORES[seleccionado.estado] || ""}`}>
+            {ESTADO_LABELS[seleccionado.estado] || seleccionado.estado}
+          </span>
+        </div>
+        {seleccionado.tipo_mision === "visita" && seleccionado.resultado_visita && (
+          <p className="text-xs font-semibold text-purple-400">
+            Resultado: {RESULTADO_VISITA_LABELS[seleccionado.resultado_visita] || seleccionado.resultado_visita}
+          </p>
+        )}
 
         <div className="space-y-3 text-xs border-y ts-border py-3">
           {seleccionado.cliente?.nombre && (

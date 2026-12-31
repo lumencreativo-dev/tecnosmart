@@ -15,6 +15,14 @@ import { supabase } from "@/lib/supabase/client";
 import { useUsuario } from "@/hooks/useUsuario";
 import { tienePermiso } from "@/lib/permissions";
 import CuadrillaPicker from "./CuadrillaPicker";
+import {
+  getTipoMisionConfig,
+  formatNombreCliente,
+  formatDireccionCorta,
+  RESULTADO_VISITA_LABELS,
+  ResultadoVisita,
+  TipoMision,
+} from "@/lib/misiones";
 
 interface Tecnico {
   id: string;
@@ -32,6 +40,8 @@ interface Tecnico {
 interface OrdenResumen {
   id: string;
   numero: string;
+  tipo_mision?: TipoMision | null;
+  resultado_visita?: ResultadoVisita | null;
   tipo_servicio: string;
   estado: string;
   prioridad?: string;
@@ -81,7 +91,7 @@ export default function CuadrillasManager() {
       // 2. Cargar órdenes de trabajo activas (no completadas, no canceladas, no eliminadas)
       const { data: ordenesData } = await supabase
         .from("ordenes_trabajo")
-        .select("id, numero, tipo_servicio, estado, prioridad, tipo_flujo, descripcion_alcance, direccion_obra, fecha_ejecucion, fecha_visita, tecnico_lider_id, ayudantes, cliente_id, eliminada, eliminada_at")
+        .select("id, numero, tipo_mision, resultado_visita, tipo_servicio, estado, prioridad, tipo_flujo, descripcion_alcance, direccion_obra, fecha_ejecucion, fecha_visita, tecnico_lider_id, ayudantes, cliente_id, eliminada, eliminada_at")
         .or("eliminada.is.null,eliminada.eq.false")
         .not("estado", "in", '("completado","cancelado")')
         .order("created_at", { ascending: false });
@@ -94,7 +104,7 @@ export default function CuadrillasManager() {
 
       const mapaCli: Record<string, string> = {};
       (clientesData || []).forEach(c => {
-        mapaCli[c.id] = c.empresa ? (c.contacto ? `${c.empresa} (${c.contacto})` : c.empresa) : (c.contacto || "Cliente");
+        mapaCli[c.id] = formatNombreCliente(c.empresa, c.contacto);
       });
 
       const mapaTec: Record<string, { nombre: string; avatar_url: string | null; color?: string }> = {};
@@ -123,7 +133,14 @@ export default function CuadrillasManager() {
 
       // Mapear órdenes activas a cada técnico
       if (usuariosData) {
-        const tecnicosMapeados = (usuariosData as any[]).map(t => {
+        const tecnicosMapeados = (usuariosData as any[])
+          .filter(t => {
+            const nom = (t.nombre || "").toLowerCase();
+            if (!nom || nom.includes("test") || nom.includes("prueba")) return false;
+            if (t.rol_id === "vendedor" || t.rol_id === "administrador") return false;
+            return true;
+          })
+          .map(t => {
           const lider = ordenesProcesadas.filter(o => o.tecnico_lider_id === t.id);
           const ayudante = ordenesProcesadas.filter(o => o.ayudantes?.includes(t.id));
           return {
@@ -368,10 +385,18 @@ export default function CuadrillasManager() {
                       {/* Cabecera de la Obra */}
                       <div className="flex items-start justify-between gap-2 mb-2">
                         <div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-mono text-xs font-black ts-text bg-[var(--ts-surface-2)] px-2 py-0.5 rounded-md border ts-border">
                               {obra.numero}
                             </span>
+                            {(() => {
+                              const tc = getTipoMisionConfig(obra.tipo_mision);
+                              return (
+                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${tc.badgeClass}`}>
+                                  {tc.emoji} {tc.label}
+                                </span>
+                              );
+                            })()}
                             <span className="text-xs font-bold text-[var(--ts-red)]">
                               {obra.tipo_servicio || "Servicio General"}
                             </span>
@@ -383,6 +408,11 @@ export default function CuadrillasManager() {
                               {obra.prioridad || "normal"}
                             </span>
                           </div>
+                          {obra.tipo_mision === "visita" && obra.resultado_visita && (
+                            <p className="text-[11px] font-semibold text-purple-400 mt-1">
+                              Resultado: {RESULTADO_VISITA_LABELS[obra.resultado_visita] || obra.resultado_visita}
+                            </p>
+                          )}
                           {obra.cliente?.nombre && (
                             <h3 className="text-sm font-bold ts-text mt-1.5 flex items-center gap-1.5">
                               {obra.cliente.nombre}
@@ -406,7 +436,7 @@ export default function CuadrillasManager() {
                         {obra.direccion_obra && (
                           <div className="flex items-start gap-1.5">
                             <MapPin className="w-3.5 h-3.5 text-[var(--ts-red)] shrink-0 mt-0.5" />
-                            <span className="line-clamp-1">{obra.direccion_obra}</span>
+                            <span className="line-clamp-1">{formatDireccionCorta(obra.direccion_obra).texto}</span>
                           </div>
                         )}
                         <div className="flex items-center gap-3 text-[11px]">
