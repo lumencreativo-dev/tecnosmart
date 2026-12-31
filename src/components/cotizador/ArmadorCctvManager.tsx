@@ -50,6 +50,8 @@ import {
   aplicarProductoAPartida,
   calcularTotalesArmador,
   canalesGrabador,
+  detectarPresentacionCable,
+  esProductoCableCctv,
   esUuidValido,
   generarPartidasCctv,
   mapearRequerimientoAConfigCctv,
@@ -67,7 +69,8 @@ import {
 
 interface OrdenResumen {
   id: string;
-  numero_orden: string;
+  numero: string;
+  estado?: string | null;
   tipo_mision?: string | null;
   tipo_servicio?: string | null;
   cliente_id?: string | null;
@@ -148,8 +151,10 @@ export default function ArmadorCctvManager() {
   // ── Estado: Misiones / Visitas para precarga ────────────────────────────────
   const [ordenesDisponibles, setOrdenesDisponibles] = useState<OrdenResumen[]>([]);
   const [mostrarSelectorOrden, setMostrarSelectorOrden] = useState(false);
+  const [busquedaOrden, setBusquedaOrden] = useState("");
   const [ordenOrigen, setOrdenOrigen] = useState<OrdenResumen | null>(null);
   const [resumenPrecarga, setResumenPrecarga] = useState<string[]>([]);
+  const [errorOrden, setErrorOrden] = useState<string | null>(null);
   const [cargandoOrden, setCargandoOrden] = useState(false);
   const ordenParamProcesadaRef = useRef<string | null>(null);
 
@@ -265,21 +270,41 @@ export default function ArmadorCctvManager() {
 
   const cargarOrdenesRecientes = useCallback(async () => {
     try {
-      const { data } = await supabase
-        .from("ordenes_trabajo")
-        .select(
-          "id, numero_orden, tipo_mision, tipo_servicio, cliente_id, cotizacion_id, descripcion_alcance, requerimiento"
-        )
-        .or("eliminada.is.null,eliminada.eq.false")
-        .order("created_at", { ascending: false })
-        .limit(40);
-      if (data) {
-        setOrdenesDisponibles(data as OrdenResumen[]);
+      const campos =
+        "id, numero, estado, tipo_mision, tipo_servicio, cliente_id, cotizacion_id, descripcion_alcance, requerimiento";
+
+      const [{ data }, resParam] = await Promise.all([
+        supabase
+          .from("ordenes_trabajo")
+          .select(campos)
+          .or("eliminada.is.null,eliminada.eq.false")
+          .order("created_at", { ascending: false })
+          .limit(80),
+        ordenIdParam
+          ? supabase
+              .from("ordenes_trabajo")
+              .select(campos)
+              .eq("id", ordenIdParam)
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
+      ]);
+
+      const lista: OrdenResumen[] = Array.isArray(data) ? (data as OrdenResumen[]) : [];
+      const ordParam = resParam?.data as OrdenResumen | null;
+      if (ordParam && !lista.some((o) => o.id === ordParam.id)) {
+        lista.unshift(ordParam);
+      } else if (ordParam) {
+        const idx = lista.findIndex((o) => o.id === ordParam.id);
+        if (idx > 0) {
+          lista.splice(idx, 1);
+          lista.unshift(ordParam);
+        }
       }
+      setOrdenesDisponibles(lista);
     } catch {
       // No crítico
     }
-  }, []);
+  }, [ordenIdParam]);
 
   useEffect(() => {
     cargarCatalogo();
@@ -312,19 +337,30 @@ export default function ArmadorCctvManager() {
   const aplicarOrdenOrigen = useCallback(
     async (orden: OrdenResumen) => {
       setCargandoOrden(true);
+      setErrorOrden(null);
       try {
         setOrdenOrigen(orden);
+        setOrdenesDisponibles((prev) => {
+          const sinActual = prev.filter((o) => o.id !== orden.id);
+          return [orden, ...sinActual];
+        });
 
         // Cargar cliente si existe
         if (orden.cliente_id) {
-          const { data: cli } = await supabase
+          const { data: cli, error: cliErr } = await supabase
             .from("clientes")
             .select("*")
             .eq("id", orden.cliente_id)
-            .single();
+            .maybeSingle();
           if (cli) {
             setCliente(cli as Cliente);
+          } else if (cliErr) {
+            setErrorOrden(`No se pudo cargar el cliente de ${orden.numero}: ${cliErr.message}`);
+          } else {
+            setErrorOrden(`El cliente vinculado a ${orden.numero} no fue encontrado en el directorio.`);
           }
+        } else {
+          setErrorOrden(`La misión ${orden.numero} no tiene cliente asignado. Selecciónalo manualmente.`);
         }
 
         // Mapear respuestas del cuestionario a la config CCTV
@@ -332,7 +368,7 @@ export default function ArmadorCctvManager() {
           orden.requerimiento
         );
         const nuevaConfig: ConfigArmadorCctv = {
-          ...config,
+          ...CONFIG_ARMADOR_DEFAULT,
           ...configParcial,
         };
         setConfig(nuevaConfig);
@@ -345,37 +381,43 @@ export default function ArmadorCctvManager() {
         setCargandoOrden(false);
       }
     },
-    [config, productos, servicios, recalcularKit]
+    [productos, servicios, recalcularKit]
   );
 
   useEffect(() => {
-    if (!ordenIdParam || cargandoCatalogo) return;
+    if (!ordenIdParam || loadingUsuario || cargandoCatalogo) return;
     if (ordenParamProcesadaRef.current === ordenIdParam) return;
     ordenParamProcesadaRef.current = ordenIdParam;
 
     (async () => {
       setCargandoOrden(true);
+      setErrorOrden(null);
       try {
-        const { data: ord } = await supabase
+        const { data: ord, error: ordErr } = await supabase
           .from("ordenes_trabajo")
           .select(
-            "id, numero_orden, tipo_mision, tipo_servicio, cliente_id, cotizacion_id, descripcion_alcance, requerimiento"
+            "id, numero, estado, tipo_mision, tipo_servicio, cliente_id, cotizacion_id, descripcion_alcance, requerimiento"
           )
           .eq("id", ordenIdParam)
-          .single();
+          .maybeSingle();
 
-        if (ord) {
+        if (ordErr) {
+          setErrorOrden(`No se pudo cargar la misión solicitada: ${ordErr.message}`);
+          recalcularKit(CONFIG_ARMADOR_DEFAULT, productos, servicios);
+        } else if (ord) {
           await aplicarOrdenOrigen(ord as OrdenResumen);
         } else {
-          recalcularKit(config, productos, servicios);
+          setErrorOrden("La misión/visita indicada en el enlace no existe o no tienes acceso para verla.");
+          recalcularKit(CONFIG_ARMADOR_DEFAULT, productos, servicios);
         }
-      } catch {
-        recalcularKit(config, productos, servicios);
+      } catch (err: any) {
+        setErrorOrden(err?.message || "Error inesperado cargando la misión/visita.");
+        recalcularKit(CONFIG_ARMADOR_DEFAULT, productos, servicios);
       } finally {
         setCargandoOrden(false);
       }
     })();
-  }, [ordenIdParam, cargandoCatalogo, aplicarOrdenOrigen, config, productos, servicios, recalcularKit]);
+  }, [ordenIdParam, loadingUsuario, cargandoCatalogo, aplicarOrdenOrigen, productos, servicios, recalcularKit]);
 
   // ── Totales y agrupaciones ──────────────────────────────────────────────────
   const totales = useMemo(() => calcularTotalesArmador(partidas, tasaBcv), [partidas, tasaBcv]);
@@ -451,7 +493,9 @@ export default function ArmadorCctvManager() {
   const seleccionarProductoDeModal = (prod: ProductoInventarioCctv) => {
     if (partidaReemplazoId) {
       setPartidas((prev) =>
-        prev.map((p) => (p.id === partidaReemplazoId ? aplicarProductoAPartida(p, prod) : p))
+        prev.map((p) =>
+          p.id === partidaReemplazoId ? aplicarProductoAPartida(p, prod, config) : p
+        )
       );
     } else {
       const nueva: PartidaArmadorCctv = aplicarProductoAPartida(
@@ -519,6 +563,15 @@ export default function ArmadorCctvManager() {
       .slice(0, 60);
   }, [productos, busquedaInv, filtroStock]);
 
+  const ordenesFiltradas = useMemo(() => {
+    const q = normTexto(busquedaOrden.trim());
+    if (!q) return ordenesDisponibles;
+    return ordenesDisponibles.filter((o) => {
+      const haystack = normTexto(`${o.numero} ${o.tipo_servicio ?? ""} ${o.descripcion_alcance ?? ""}`);
+      return haystack.includes(q);
+    });
+  }, [ordenesDisponibles, busquedaOrden]);
+
   const serviciosFiltrados = useMemo(() => {
     const q = normTexto(busquedaServicio.trim());
     return servicios.filter((s) => {
@@ -576,7 +629,7 @@ export default function ArmadorCctvManager() {
         tasaBcv > 0
           ? `Ref. columna BCV: ${formatUSD(totales.totalBcvUsd)} × ${tasaBcv.toFixed(2)} = ${formatBs(totales.totalBcvBs)}.`
           : `Ref. columna BCV: ${formatUSD(totales.totalBcvUsd)}.`,
-        ordenOrigen ? `Origen misión: ${ordenOrigen.numero_orden}.` : "",
+        ordenOrigen ? `Origen misión: ${ordenOrigen.numero}.` : "",
         totales.cantidadSinStock > 0
           ? `Atención interna: ${totales.cantidadSinStock} producto(s) sin stock — pedir al proveedor.`
           : "",
@@ -744,7 +797,7 @@ export default function ArmadorCctvManager() {
         <div className="bg-[var(--ts-surface)] border border-[var(--ts-border)] rounded-2xl p-4 space-y-3 shadow-sm">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-xs font-black uppercase tracking-wider text-[var(--ts-text-muted)]">
-              Elegir misión o visita existente
+              Elegir misión o visita existente ({ordenesFiltradas.length})
             </h2>
             <button
               type="button"
@@ -754,37 +807,68 @@ export default function ArmadorCctvManager() {
               <X className="w-4 h-4" />
             </button>
           </div>
-          {ordenesDisponibles.length === 0 ? (
-            <p className="text-xs text-[var(--ts-text-muted)]">No hay misiones activas recientes.</p>
+          <div className="relative flex items-center">
+            <Search className="w-4 h-4 text-[var(--ts-text-muted)] absolute left-3" />
+            <input
+              type="text"
+              value={busquedaOrden}
+              onChange={(e) => setBusquedaOrden(e.target.value)}
+              placeholder="Filtrar por número (ej. OT-2026-...), servicio o alcance..."
+              className="w-full min-h-[44px] pl-9 pr-3 rounded-xl border border-[var(--ts-border)] bg-[var(--ts-surface-2)] text-base sm:text-xs text-[var(--ts-text-primary)] focus:outline-none focus:border-[#c9242b]"
+            />
+          </div>
+          {ordenesFiltradas.length === 0 ? (
+            <p className="text-xs text-[var(--ts-text-muted)]">No se encontraron misiones con ese filtro.</p>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-64 overflow-y-auto">
-              {ordenesDisponibles.map((o) => (
-                <button
-                  key={o.id}
-                  type="button"
-                  onClick={() => aplicarOrdenOrigen(o)}
-                  className="text-left p-3 min-h-[44px] rounded-xl border border-[var(--ts-border)] bg-[var(--ts-surface-2)] hover:border-[#c9242b] transition-colors space-y-1"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-xs font-black text-[#c9242b]">
-                      {o.numero_orden}
-                    </span>
-                    <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-[var(--ts-surface)] text-[var(--ts-text-muted)]">
-                      {o.tipo_mision || "misión"}
-                    </span>
-                  </div>
-                  <p className="text-xs font-semibold text-[var(--ts-text-primary)] line-clamp-1">
-                    {o.tipo_servicio || "Servicio técnico"}
-                  </p>
-                  {o.descripcion_alcance && (
-                    <p className="text-[11px] text-[var(--ts-text-muted)] line-clamp-2">
-                      {o.descripcion_alcance}
+              {ordenesFiltradas.map((o) => {
+                const esActual = ordenOrigen?.id === o.id;
+                return (
+                  <button
+                    key={o.id}
+                    type="button"
+                    onClick={() => aplicarOrdenOrigen(o)}
+                    className={`text-left p-3 min-h-[44px] rounded-xl border transition-colors space-y-1 ${
+                      esActual
+                        ? "border-[#c9242b] bg-[#c9242b]/10"
+                        : "border-[var(--ts-border)] bg-[var(--ts-surface-2)] hover:border-[#c9242b]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-black text-[#c9242b]">
+                        {o.numero}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {esActual && (
+                          <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-[#c9242b] text-white">
+                            Actual
+                          </span>
+                        )}
+                        <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-[var(--ts-surface)] text-[var(--ts-text-muted)]">
+                          {o.tipo_mision || "misión"}
+                        </span>
+                      </div>
+                    </div>
+                    <p className="text-xs font-semibold text-[var(--ts-text-primary)] line-clamp-1">
+                      {o.tipo_servicio || "Servicio técnico"}
                     </p>
-                  )}
-                </button>
-              ))}
+                    {o.descripcion_alcance && (
+                      <p className="text-[11px] text-[var(--ts-text-muted)] line-clamp-2">
+                        {o.descripcion_alcance}
+                      </p>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           )}
+        </div>
+      )}
+
+      {errorOrden && (
+        <div className="bg-amber-500/10 border border-amber-500/30 text-amber-400 rounded-xl p-3 text-xs font-bold flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{errorOrden}</span>
         </div>
       )}
 
@@ -795,7 +879,7 @@ export default function ArmadorCctvManager() {
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-[#c9242b] text-white">
-                  Precargado desde {ordenOrigen.numero_orden}
+                  Precargado desde {ordenOrigen.numero}
                 </span>
                 {ordenOrigen.tipo_servicio && (
                   <span className="text-xs font-bold text-[var(--ts-text-primary)]">
@@ -1322,12 +1406,20 @@ export default function ArmadorCctvManager() {
                           const subBcvBs = tasaBcv > 0 ? round2(subBcv * tasaBcv) : 0;
                           const subTec = round2(item.cantidad * item.precio_tecnico);
 
-                          return (
+                            const precioCeroProd =
+                              !item.sin_producto_vinculado &&
+                              item.tipo_item === "producto" &&
+                              item.precio_divisas <= 0;
+                            const precioCeroServ =
+                              item.tipo_item === "servicio" && item.precio_divisas <= 0;
+                            const labelUnidad = item.unidad ? ` / ${item.unidad}` : " c/u";
+
+                            return (
                             <div
                               key={item.id}
                               className={`p-3 rounded-xl border space-y-3 transition-colors ${
-                                item.sin_producto_vinculado
-                                  ? "bg-amber-500/5 border-amber-500/40"
+                                item.sin_producto_vinculado || precioCeroProd || precioCeroServ
+                                  ? "bg-amber-500/5 border-amber-500/45"
                                   : item.sin_stock
                                   ? "bg-red-500/5 border-red-500/35"
                                   : "bg-[var(--ts-surface-2)] border-[var(--ts-border)]"
@@ -1374,6 +1466,11 @@ export default function ArmadorCctvManager() {
                                         {item.marca}
                                       </span>
                                     )}
+                                    {item.unidad && (
+                                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-300 border border-blue-500/20">
+                                        Unidad: {item.unidad}
+                                      </span>
+                                    )}
                                     {item.nota_auto && (
                                       <span className="text-[10px] text-[var(--ts-text-muted)]">
                                         {item.nota_auto}
@@ -1382,12 +1479,12 @@ export default function ArmadorCctvManager() {
                                   </div>
 
                                   {/* Stock / Avisos */}
-                                  {item.tipo_item === "producto" && (
+                                  {item.tipo_item === "producto" ? (
                                     <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                                       {item.sin_producto_vinculado ? (
                                         <span className="inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30">
                                           <AlertTriangle className="w-3 h-3" />
-                                          Elige un equipo del inventario
+                                          Sin equipo vinculado ($0) — elige del inventario
                                         </span>
                                       ) : item.sin_stock ? (
                                         <span className="inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-full bg-red-500/15 text-red-400 border border-red-500/30">
@@ -1400,15 +1497,30 @@ export default function ArmadorCctvManager() {
                                         </span>
                                       )}
 
+                                      {precioCeroProd && (
+                                        <span className="inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/40">
+                                          <AlertTriangle className="w-3 h-3" />
+                                          Precio en 0 en inventario — revisar
+                                        </span>
+                                      )}
+
                                       {!item.sin_producto_vinculado &&
                                         item.precio_bcv <= 0 &&
                                         item.precio_divisas > 0 && (
-                                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                                            Sin P. BCV en inventario
+                                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/25">
+                                            <AlertTriangle className="w-3 h-3" />
+                                            Precio BCV en 0 en inventario — revisar
                                           </span>
                                         )}
                                     </div>
-                                  )}
+                                  ) : precioCeroServ ? (
+                                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                      <span className="inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/40">
+                                        <AlertTriangle className="w-3 h-3" />
+                                        Precio en 0 — revisar
+                                      </span>
+                                    </div>
+                                  ) : null}
                                 </div>
                               </div>
 
@@ -1422,7 +1534,7 @@ export default function ArmadorCctvManager() {
                                     {formatUSD(subDiv)}
                                   </span>
                                   <span className="block text-[10px] text-[var(--ts-text-muted)] font-mono">
-                                    {formatUSD(item.precio_divisas)} c/u
+                                    {formatUSD(item.precio_divisas)}{labelUnidad}
                                   </span>
                                 </div>
                                 <div>
@@ -1433,7 +1545,7 @@ export default function ArmadorCctvManager() {
                                     {formatUSD(subBcv)}
                                   </span>
                                   <span className="block text-[10px] text-[var(--ts-text-muted)] font-mono">
-                                    {tasaBcv > 0 ? formatBs(subBcvBs) : `${formatUSD(item.precio_bcv)} c/u`}
+                                    {tasaBcv > 0 ? formatBs(subBcvBs) : `${formatUSD(item.precio_bcv)}${labelUnidad}`}
                                   </span>
                                 </div>
                                 {puedeVerPrecioTecnico && (
@@ -1445,7 +1557,7 @@ export default function ArmadorCctvManager() {
                                       {formatUSD(subTec)}
                                     </span>
                                     <span className="block text-[10px] text-[var(--ts-text-muted)] font-mono">
-                                      {formatUSD(item.precio_tecnico)} c/u
+                                      {formatUSD(item.precio_tecnico)}{labelUnidad}
                                     </span>
                                   </div>
                                 )}
@@ -1631,8 +1743,17 @@ export default function ArmadorCctvManager() {
             {/* Avisos no bloqueantes */}
             {(totales.cantidadSinStock > 0 ||
               totales.cantidadSinProducto > 0 ||
+              totales.cantidadPrecioCero > 0 ||
               totales.cantidadSinPrecioBcv > 0) && (
               <div className="space-y-1.5 text-[11px]">
+                {totales.cantidadPrecioCero > 0 && (
+                  <div className="flex items-start gap-2 p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 font-bold">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>
+                      {totales.cantidadPrecioCero} partida(s) con precio en 0 en inventario — revisar.
+                    </span>
+                  </div>
+                )}
                 {totales.cantidadSinStock > 0 && (
                   <div className="flex items-start gap-2 p-2.5 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 font-bold">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -1711,7 +1832,7 @@ export default function ArmadorCctvManager() {
                     <p className="text-[11px] text-[var(--ts-text-muted)] mt-0.5">
                       No se envió nada al cliente. El asesor puede revisarla y continuarla en el CRM.
                       {resultadoGuardado.vinculadaAOrden &&
-                        ` Vinculada a ${ordenOrigen?.numero_orden}.`}
+                        ` Vinculada a ${ordenOrigen?.numero}.`}
                     </p>
                   </div>
                 </div>
@@ -1893,6 +2014,17 @@ export default function ArmadorCctvManager() {
                           <span className="font-mono font-bold text-[#c9242b]">{p.codigo_sku}</span>
                           {p.marca && (
                             <span className="text-[var(--ts-text-muted)]">· {p.marca}</span>
+                          )}
+                          {esProductoCableCctv(p) && (
+                            <span className="font-bold px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/25">
+                              {detectarPresentacionCable(p).etiquetaUnidad}
+                            </span>
+                          )}
+                          {p.precio_venta <= 0 && (
+                            <span className="inline-flex items-center gap-1 font-black px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                              <AlertTriangle className="w-2.5 h-2.5" />
+                              Precio en 0 — revisar
+                            </span>
                           )}
                           {sinStock ? (
                             <span className="inline-flex items-center gap-1 font-black px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 border border-red-500/30">
