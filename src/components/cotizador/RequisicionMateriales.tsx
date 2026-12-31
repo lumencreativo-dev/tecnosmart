@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { useUsuario } from "@/hooks/useUsuario";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 export interface RequisicionDraft {
   id: string;
@@ -20,6 +21,59 @@ export interface RequisicionDraft {
   unidad: string;
   cantidad_salida: number;
   notas: string | null;
+}
+
+export async function insertarRequisicionesPendientes(
+  client: SupabaseClient,
+  ordenId: string,
+  items: Array<{
+    producto_id: string | null;
+    nombre_producto: string;
+    codigo_sku?: string | null;
+    unidad?: string | null;
+    cantidad_salida: number;
+    notas?: string | null;
+  }>,
+  usuarioId?: string | null
+): Promise<{ data: Requisicion[] | null; error: { message: string } | null }> {
+  if (!items || items.length === 0) return { data: [], error: null };
+
+  const esMock = !usuarioId || usuarioId === "00000000-0000-0000-0000-000000000000";
+  const filasConUsuario = items.map((m) => ({
+    orden_id: ordenId,
+    producto_id: m.producto_id || null,
+    nombre_producto: m.nombre_producto,
+    codigo_sku: m.codigo_sku || null,
+    unidad: m.unidad || "und",
+    cantidad_salida: m.cantidad_salida,
+    cantidad_retorno: 0,
+    notas: m.notas || null,
+    estado: "pendiente",
+    creado_por: esMock ? null : usuarioId,
+  }));
+
+  const { data, error } = await client
+    .from("requisicion_materiales")
+    .insert(filasConUsuario)
+    .select();
+
+  // Fallback si la tabla no tuviera columna creado_por en algún entorno
+  if (error && /creado_por/i.test(error.message || "")) {
+    const filasSinUsuario = filasConUsuario.map(({ creado_por: _omit, ...rest }) => rest);
+    const retry = await client
+      .from("requisicion_materiales")
+      .insert(filasSinUsuario)
+      .select();
+    return {
+      data: (retry.data as Requisicion[] | null) ?? null,
+      error: retry.error ? { message: retry.error.message } : null,
+    };
+  }
+
+  return {
+    data: (data as Requisicion[] | null) ?? null,
+    error: error ? { message: error.message } : null,
+  };
 }
 
 interface Requisicion {
@@ -167,22 +221,26 @@ export default function RequisicionMateriales({
     }
 
     setSaving(true);
-    const esMock = !usuario?.id || usuario.id === "00000000-0000-0000-0000-000000000000";
-    const { data } = await supabase.from("requisicion_materiales").insert({
-      orden_id: orden.id,
-      producto_id: nuevoItem.producto_id || null,
-      nombre_producto: nombreFinal,
-      codigo_sku: nuevoItem.codigo_sku || null,
-      unidad: nuevoItem.unidad,
-      cantidad_salida: nuevoItem.cantidad_salida,
-      cantidad_retorno: 0,
-      notas: nuevoItem.notas || null,
-      estado: "pendiente",
-      creado_por: esMock ? null : usuario.id,
-    }).select().single();
+    const { data, error } = await insertarRequisicionesPendientes(
+      supabase,
+      orden.id,
+      [
+        {
+          producto_id: nuevoItem.producto_id || null,
+          nombre_producto: nombreFinal,
+          codigo_sku: nuevoItem.codigo_sku || null,
+          unidad: nuevoItem.unidad,
+          cantidad_salida: nuevoItem.cantidad_salida,
+          notas: nuevoItem.notas || null,
+        },
+      ],
+      usuario?.id
+    );
 
-    if (data) {
-      setItems(prev => [...prev, data as Requisicion]);
+    if (error) {
+      alert("Error al agregar material: " + error.message);
+    } else if (data && data.length > 0) {
+      setItems(prev => [...prev, data[0]]);
       setNuevoItem({ producto_id: "", nombre_producto: "", codigo_sku: "", unidad: "und", cantidad_salida: 1, notas: "" });
       setQueryProd("");
     }

@@ -6,17 +6,23 @@
 
 import { useState, useMemo, useEffect } from "react";
 import {
-  X, ArrowLeft, ArrowRight, CheckCircle2, Loader2, Search,
+  X, ArrowLeft, ArrowRight, CheckCircle2, Loader2,
   MapPin, Calendar, Clock, User, Phone, HardHat, Package,
   AlertTriangle, Navigation, Sparkles
 } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { useUsuario } from "@/hooks/useUsuario";
 import CuadrillaPicker, { OrdenAgendaRef } from "./CuadrillaPicker";
-import RequisicionMateriales, { RequisicionDraft } from "./RequisicionMateriales";
+import RequisicionMateriales, {
+  RequisicionDraft,
+  insertarRequisicionesPendientes,
+} from "./RequisicionMateriales";
+import ClientePicker from "./ClientePicker";
+import type { Cliente } from "@/lib/types";
 import {
   TipoMision,
   TIPOS_MISION_CONFIG,
+  formatNombreCliente,
   registrarEventoOrden,
 } from "@/lib/misiones";
 
@@ -80,17 +86,13 @@ export default function MisionWizardModal({
   // Fase 1 — ¿Qué misión es?
   const [tipoMision, setTipoMision] = useState<TipoMision>(initialData?.tipo_mision || "instalacion");
   const [tipoServicio, setTipoServicio] = useState<string>(initialData?.tipo_servicio || "");
-  const [modoNuevoCliente, setModoNuevoCliente] = useState(false);
   const [clienteId, setClienteId] = useState<string>(initialData?.cliente_id || "");
-  const [busquedaCliente, setBusquedaCliente] = useState("");
-  const [mostrarListaClientes, setMostrarListaClientes] = useState(false);
-  const [nuevoClienteNombre, setNuevoClienteNombre] = useState("");
-  const [nuevoClienteTelefono, setNuevoClienteTelefono] = useState("");
+  const [clientePickerObj, setClientePickerObj] = useState<Cliente | null>(null);
   const [descripcion, setDescripcion] = useState(initialData?.descripcion_alcance || "");
 
   // Fase 2 — ¿Cuándo y dónde?
   const [fecha, setFecha] = useState("");
-  const [hora, setHora] = useState("09:00");
+  const [hora, setHora] = useState("");
   const [duracionMin, setDuracionMin] = useState<number>(90);
   const [direccion, setDireccion] = useState(initialData?.direccion_obra || "");
   const [ubicacionUrl, setUbicacionUrl] = useState("");
@@ -112,50 +114,45 @@ export default function MisionWizardModal({
     initialData?.materialesDraft || []
   );
 
-  // Sincronizar nombre en buscador si viene cliente_id precargado
+  // Sincronizar cliente si viene cliente_id precargado desde cotización/factura
   useEffect(() => {
-    if (clienteId && !busquedaCliente) {
+    if (clienteId && !clientePickerObj) {
       const cli = clientes.find((c) => c.id === clienteId);
       if (cli) {
-        setBusquedaCliente(cli.nombre);
+        setClientePickerObj({
+          id: cli.id,
+          empresa: cli.nombre,
+          contacto: cli.nombre,
+          direccion: cli.direccion,
+          telefono: cli.telefono,
+          email: cli.email,
+        });
         if (!direccion && cli.direccion) setDireccion(cli.direccion);
         if (!telefonoContacto && cli.telefono) setTelefonoContacto(cli.telefono);
       }
     }
-  }, [clienteId, clientes, busquedaCliente, direccion, telefonoContacto]);
-
-  const clientesFiltrados = useMemo(() => {
-    const q = busquedaCliente.trim().toLowerCase();
-    if (!q) return clientes.slice(0, 20);
-    return clientes
-      .filter(
-        (c) =>
-          c.nombre.toLowerCase().includes(q) ||
-          (c.telefono || "").toLowerCase().includes(q) ||
-          (c.direccion || "").toLowerCase().includes(q)
-      )
-      .slice(0, 20);
-  }, [clientes, busquedaCliente]);
+  }, [clienteId, clientes, clientePickerObj, direccion, telefonoContacto]);
 
   const clienteSeleccionado = useMemo(
     () => clientes.find((c) => c.id === clienteId),
     [clientes, clienteId]
   );
 
-  const nombreClienteResumen = modoNuevoCliente
-    ? nuevoClienteNombre.trim() || "Cliente rápido"
+  const nombreClienteResumen = clientePickerObj
+    ? formatNombreCliente(clientePickerObj.empresa, clientePickerObj.contacto)
     : clienteSeleccionado?.nombre || "Sin cliente";
 
+  // Hora neutra de oficina (09:00 a. m. UTC-4) si no se elige hora, evitando desfase de zona horaria (05:00)
   const fechaCompletaISO = useMemo(() => {
     if (!fecha) return "";
-    return `${fecha}T${hora || "09:00"}`;
+    const horaEfectiva = hora ? hora : "09:00";
+    return `${fecha}T${horaEfectiva}:00-04:00`;
   }, [fecha, hora]);
 
   const validarFase = (f: number): string | null => {
     if (f === 1) {
       if (!tipoServicio) return "Selecciona el tipo de servicio.";
-      if (!modoNuevoCliente && !clienteId) return "Busca y selecciona un cliente, o usa «Cliente rápido».";
-      if (modoNuevoCliente && !nuevoClienteNombre.trim()) return "Ingresa el nombre del cliente rápido.";
+      if (!clienteId) return "Busca y selecciona un cliente, o crea uno nuevo.";
       if (!descripcion.trim()) return "Describe en una frase qué se va a hacer.";
     }
     if (f === 2) {
@@ -200,25 +197,6 @@ export default function MisionWizardModal({
 
     const esMock = !usuario?.id || usuario.id === "00000000-0000-0000-0000-000000000000";
 
-    // 1. Crear cliente rápido si aplica
-    let finalClienteId = clienteId || null;
-    if (modoNuevoCliente && nuevoClienteNombre.trim()) {
-      try {
-        const { data: newCli } = await supabase
-          .from("clientes")
-          .insert({
-            contacto: nuevoClienteNombre.trim(),
-            telefono: nuevoClienteTelefono.trim() || telefonoContacto.trim() || null,
-            direccion: direccion.trim() || null,
-          })
-          .select("id")
-          .single();
-        if (newCli) finalClienteId = newCli.id;
-      } catch (e) {
-        console.error("Error creando cliente rápido:", e);
-      }
-    }
-
     const tieneFecha = Boolean(fecha);
     const tieneCuadrilla = Boolean(liderId);
     const estadoInicial = tieneFecha && tieneCuadrilla ? "programado" : "pendiente";
@@ -233,7 +211,7 @@ export default function MisionWizardModal({
       ubicacion_url: ubicacionUrl.trim() || null,
       duracion_estimada_min: duracionMin,
       contacto_sitio: contactoSitio.trim() || null,
-      telefono_contacto: telefonoContacto.trim() || nuevoClienteTelefono.trim() || null,
+      telefono_contacto: telefonoContacto.trim() || clientePickerObj?.telefono || null,
       prioridad,
       notas_internas: initialData?.notas_internas || null,
       cotizacion_id: initialData?.cotizacion_id || null,
@@ -242,7 +220,7 @@ export default function MisionWizardModal({
       // Quien crea la misión ya NO queda como técnico líder por defecto
       tecnico_lider_id: liderId || null,
       ayudantes: ayudantesIds.length > 0 ? ayudantesIds : null,
-      cliente_id: finalClienteId,
+      cliente_id: clienteId || null,
       fecha_visita: tipoMision === "visita" && fechaCompletaISO ? fechaCompletaISO : null,
       fecha_ejecucion: tipoMision !== "visita" && fechaCompletaISO ? fechaCompletaISO : null,
       fecha_tentativa_ejecucion:
@@ -262,21 +240,25 @@ export default function MisionWizardModal({
       return;
     }
 
-    // 2. Materiales pendientes
+    // 2. Materiales pendientes (estado: pendiente, sin descontar stock hasta el despacho en tienda)
     if (materialesDraft.length > 0) {
-      const filas = materialesDraft.map((m) => ({
-        orden_id: nuevaOrden.id,
-        producto_id: m.producto_id || null,
-        nombre_producto: m.nombre_producto,
-        codigo_sku: m.codigo_sku || null,
-        unidad: m.unidad || "und",
-        cantidad_salida: m.cantidad_salida,
-        cantidad_retorno: 0,
-        estado: "pendiente",
-        notas: m.notas || "Cargado en asistente de creación",
-        creado_por: esMock ? null : usuario.id,
-      }));
-      await supabase.from("requisicion_materiales").insert(filas);
+      const { error: errMat } = await insertarRequisicionesPendientes(
+        supabase,
+        nuevaOrden.id,
+        materialesDraft.map((m) => ({
+          ...m,
+          notas: m.notas || "Cargado en asistente de creación",
+        })),
+        usuario?.id
+      );
+
+      if (errMat) {
+        // Revertir la orden para no darla por creada en silencio sin sus materiales
+        await supabase.from("ordenes_trabajo").delete().eq("id", nuevaOrden.id);
+        setError(`No se pudieron guardar los materiales de la misión: ${errMat.message}`);
+        setSaving(false);
+        return;
+      }
     }
 
     // 3. Registrar creación y asignación en orden_eventos
@@ -454,96 +436,25 @@ export default function MisionWizardModal({
                 </div>
               </div>
 
-              {/* Cliente con buscador o cliente rápido */}
-              <div className="p-3.5 rounded-2xl bg-[var(--ts-surface-2)] border ts-border space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs font-bold ts-text-muted uppercase">3. Cliente *</label>
-                  <div className="flex items-center gap-1 bg-[var(--ts-surface)] p-0.5 rounded-lg border ts-border text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setModoNuevoCliente(false)}
-                      className={`min-h-[32px] px-2.5 rounded-md font-bold transition-all ${
-                        !modoNuevoCliente ? "bg-[var(--ts-red)] text-white" : "ts-text-muted"
-                      }`}
-                    >
-                      Buscar cliente
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setModoNuevoCliente(true)}
-                      className={`min-h-[32px] px-2.5 rounded-md font-bold transition-all ${
-                        modoNuevoCliente ? "bg-[var(--ts-red)] text-white" : "ts-text-muted"
-                      }`}
-                    >
-                      + Cliente rápido
-                    </button>
-                  </div>
-                </div>
-
-                {modoNuevoCliente ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <input
-                      type="text"
-                      value={nuevoClienteNombre}
-                      onChange={(e) => setNuevoClienteNombre(e.target.value)}
-                      placeholder="Nombre o empresa *"
-                      className="w-full text-base sm:text-xs min-h-[44px] rounded-xl border ts-border bg-[var(--ts-surface)] ts-text px-3 py-2 focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)]"
-                    />
-                    <input
-                      type="tel"
-                      value={nuevoClienteTelefono}
-                      onChange={(e) => setNuevoClienteTelefono(e.target.value)}
-                      placeholder="Teléfono / WhatsApp"
-                      className="w-full text-base sm:text-xs min-h-[44px] rounded-xl border ts-border bg-[var(--ts-surface)] ts-text px-3 py-2 focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)]"
-                    />
-                  </div>
-                ) : (
-                  <div className="relative">
-                    <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 ts-text-muted" />
-                    <input
-                      type="text"
-                      value={busquedaCliente}
-                      onChange={(e) => {
-                        setBusquedaCliente(e.target.value);
-                        setClienteId("");
-                        setMostrarListaClientes(true);
-                      }}
-                      onFocus={() => setMostrarListaClientes(true)}
-                      placeholder="Escribe nombre o teléfono del cliente..."
-                      className="w-full text-base sm:text-xs min-h-[44px] rounded-xl border ts-border bg-[var(--ts-surface)] ts-text pl-9 pr-3 py-2 focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)]"
-                    />
-                    {mostrarListaClientes && (
-                      <div className="mt-1.5 max-h-44 overflow-y-auto rounded-xl border ts-border bg-[var(--ts-surface)] shadow-lg divide-y ts-border">
-                        {clientesFiltrados.map((c) => (
-                          <button
-                            key={c.id}
-                            type="button"
-                            onClick={() => {
-                              setClienteId(c.id);
-                              setBusquedaCliente(c.nombre);
-                              setMostrarListaClientes(false);
-                              if (!direccion && c.direccion) setDireccion(c.direccion);
-                              if (!telefonoContacto && c.telefono) setTelefonoContacto(c.telefono);
-                            }}
-                            className="w-full text-left px-3 py-2.5 hover:bg-[var(--ts-surface-2)] transition-colors"
-                          >
-                            <p className="text-xs font-bold ts-text">{c.nombre}</p>
-                            {(c.telefono || c.direccion) && (
-                              <p className="text-[11px] ts-text-muted truncate">
-                                {[c.telefono, c.direccion].filter(Boolean).join(" · ")}
-                              </p>
-                            )}
-                          </button>
-                        ))}
-                        {clientesFiltrados.length === 0 && (
-                          <p className="text-xs ts-text-muted p-3 text-center">
-                            Sin coincidencias. Usa «+ Cliente rápido».
-                          </p>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
+              {/* Cliente: reutiliza ClientePicker del cotizador (sin correo de bienvenida) */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold ts-text-muted uppercase block">3. Cliente *</label>
+                <ClientePicker
+                  clienteSeleccionado={clientePickerObj}
+                  enviarBienvenida={false}
+                  onSelect={(cli) => {
+                    if (!cli?.id) {
+                      setClientePickerObj(null);
+                      setClienteId("");
+                      return;
+                    }
+                    setClientePickerObj(cli);
+                    setClienteId(cli.id);
+                    if (!direccion && cli.direccion) setDireccion(cli.direccion);
+                    if (!telefonoContacto && cli.telefono) setTelefonoContacto(cli.telefono);
+                    if (!contactoSitio && cli.contacto) setContactoSitio(cli.contacto);
+                  }}
+                />
               </div>
 
               <div>
@@ -575,7 +486,7 @@ export default function MisionWizardModal({
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-bold ts-text-muted uppercase mb-1 block">Hora</label>
+                  <label className="text-xs font-bold ts-text-muted uppercase mb-1 block">Hora (opcional)</label>
                   <input
                     type="time"
                     value={hora}
@@ -768,7 +679,9 @@ export default function MisionWizardModal({
                     <div>
                       <p className="ts-text-muted text-[11px]">Cuándo</p>
                       <p className="font-bold ts-text">
-                        {fecha ? `${fecha} · ${hora} (${duracionMin} min)` : "Sin fecha definida (quedará Pendiente)"}
+                        {fecha
+                          ? `${fecha} · ${hora ? hora : "09:00 a. m. (hora de oficina)"} (${duracionMin} min)`
+                          : "Sin fecha definida (quedará Pendiente)"}
                       </p>
                     </div>
                   </div>
@@ -831,7 +744,13 @@ export default function MisionWizardModal({
                   <strong className="ts-text">
                     {fecha && liderId ? "Programado" : "Pendiente"}
                   </strong>{" "}
-                  {!fecha || !liderId ? "(falta fecha o cuadrilla)" : ""}
+                  {!fecha && !liderId
+                    ? "(falta fecha y cuadrilla)"
+                    : !fecha
+                    ? "(falta fecha)"
+                    : !liderId
+                    ? "(falta cuadrilla)"
+                    : ""}
                 </span>
               </div>
             </div>

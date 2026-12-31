@@ -191,6 +191,16 @@ export default function OrdenesTrabajoManager() {
   const [filtroTecnico, setFiltroTecnico] = useState<string>("todos");
   const [tecnicosFiltro, setTecnicosFiltro] = useState<{ id: string; nombre: string }[]>([]);
   const [eventosDetalle, setEventosDetalle] = useState<OrdenEvento[]>([]);
+  const [materialesDetalle, setMaterialesDetalle] = useState<
+    Array<{
+      id: string;
+      nombre_producto: string;
+      codigo_sku: string | null;
+      cantidad_salida: number;
+      unidad: string;
+      estado: string;
+    }>
+  >([]);
   const [accesoDenegadoId, setAccesoDenegadoId] = useState(false);
   const [modal, setModal] = useState<Modal>(null);
   const [ordenActual, setOrdenActual] = useState<OrdenTrabajo | null>(null);
@@ -718,14 +728,23 @@ export default function OrdenesTrabajoManager() {
     }
     setOrdenActual(orden);
     setEventosDetalle([]);
+    setMaterialesDetalle([]);
     setModal("detalle");
-    const { data: evData } = await supabase
-      .from("orden_eventos")
-      .select("id, orden_id, tipo_evento, descripcion, usuario_nombre, created_at")
-      .eq("orden_id", orden.id)
-      .order("created_at", { ascending: false })
-      .limit(20);
+    const [{ data: evData }, { data: matData }] = await Promise.all([
+      supabase
+        .from("orden_eventos")
+        .select("id, orden_id, tipo_evento, descripcion, usuario_nombre, created_at")
+        .eq("orden_id", orden.id)
+        .order("created_at", { ascending: false })
+        .limit(20),
+      supabase
+        .from("requisicion_materiales")
+        .select("id, nombre_producto, codigo_sku, cantidad_salida, unidad, estado")
+        .eq("orden_id", orden.id)
+        .order("created_at", { ascending: true }),
+    ]);
     if (evData) setEventosDetalle(evData as OrdenEvento[]);
+    if (matData) setMaterialesDetalle(matData as any[]);
   };
 
   const abrirEditar = (orden: OrdenTrabajo) => {
@@ -1401,6 +1420,39 @@ export default function OrdenesTrabajoManager() {
                 <p className="text-sm ts-text-muted italic bg-[var(--ts-surface-2)] p-3 rounded-lg">{ordenActual.notas_internas}</p>
               </div>
             )}
+
+            {/* Materiales / Requisición */}
+            <div>
+              <p className="text-xs font-bold ts-text-muted uppercase mb-2">
+                Materiales / Requisición ({materialesDetalle.length} {materialesDetalle.length === 1 ? "ítem" : "ítems"})
+              </p>
+              {materialesDetalle.length === 0 ? (
+                <p className="text-xs ts-text-muted bg-[var(--ts-surface-2)] p-3 rounded-lg border ts-border">
+                  Sin materiales cargados para esta misión.
+                </p>
+              ) : (
+                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  {materialesDetalle.map((m) => (
+                    <div key={m.id} className="text-xs flex items-center justify-between gap-2 p-2.5 rounded-lg bg-[var(--ts-surface-2)] border ts-border">
+                      <div className="min-w-0">
+                        <span className="font-bold ts-text">{m.nombre_producto}</span>
+                        {m.codigo_sku && (
+                          <span className="ml-1.5 text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--ts-surface)] ts-text-muted">
+                            {m.codigo_sku}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-bold ts-text">{m.cantidad_salida} {m.unidad}</span>
+                        <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500">
+                          {m.estado}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
 
             {/* Historial de eventos */}
             {eventosDetalle.length > 0 && (
@@ -2151,6 +2203,7 @@ export default function OrdenesTrabajoManager() {
             setModal(null);
             setForm(FORM_VACIO);
             cargarOrdenes();
+            cargarReferencias();
           }}
         />
       )}

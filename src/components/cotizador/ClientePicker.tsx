@@ -7,6 +7,7 @@ import type { Cliente } from "@/lib/types";
 interface Props {
   onSelect: (cliente: Cliente) => void;
   clienteSeleccionado: Cliente | null;
+  enviarBienvenida?: boolean;
 }
 
 const CLIENTE_VACIO: Cliente = {
@@ -14,7 +15,11 @@ const CLIENTE_VACIO: Cliente = {
   email: "", telefono: "", direccion: "", tipo: "cliente_normal",
 };
 
-export default function ClientePicker({ onSelect, clienteSeleccionado }: Props) {
+export default function ClientePicker({
+  onSelect,
+  clienteSeleccionado,
+  enviarBienvenida = true,
+}: Props) {
   const [modo, setModo] = useState<"buscar" | "nuevo">("buscar");
   const [query, setQuery] = useState("");
   const [resultados, setResultados] = useState<Cliente[]>([]);
@@ -22,15 +27,40 @@ export default function ClientePicker({ onSelect, clienteSeleccionado }: Props) 
   const [form, setForm] = useState<Cliente>(CLIENTE_VACIO);
   const [guardando, setGuardando] = useState(false);
 
-  // Búsqueda reactiva
+  // Búsqueda reactiva por empresa, RIF/cédula, contacto y teléfono (local 0414... o internacional +58414...)
   const buscar = useCallback(async (q: string) => {
-    if (q.trim().length < 2) { setResultados([]); return; }
+    const limpio = q.trim();
+    if (limpio.length < 2) { setResultados([]); return; }
     setBuscando(true);
+
+    const filtros = [
+      `empresa.ilike.%${limpio}%`,
+      `rif_cedula.ilike.%${limpio}%`,
+      `contacto.ilike.%${limpio}%`,
+      `telefono.ilike.%${limpio}%`,
+    ];
+
+    const digitos = limpio.replace(/\D/g, "");
+    if (digitos.length >= 3) {
+      filtros.push(`telefono.ilike.%${digitos}%`);
+      if (digitos.startsWith("0")) {
+        const sinCero = digitos.slice(1);
+        if (sinCero.length >= 2) {
+          filtros.push(`telefono.ilike.%${sinCero}%`);
+          filtros.push(`telefono.ilike.%58${sinCero}%`);
+        }
+      } else if (digitos.startsWith("58") && digitos.length >= 4) {
+        const sinPrefijo = digitos.slice(2);
+        filtros.push(`telefono.ilike.%0${sinPrefijo}%`);
+        filtros.push(`telefono.ilike.%${sinPrefijo}%`);
+      }
+    }
+
     const { data } = await supabase
       .from("clientes")
       .select("*")
-      .or(`empresa.ilike.%${q}%,rif_cedula.ilike.%${q}%,contacto.ilike.%${q}%`)
-      .limit(8);
+      .or(filtros.join(","))
+      .limit(12);
     setResultados(data ?? []);
     setBuscando(false);
   }, []);
@@ -54,8 +84,8 @@ export default function ClientePicker({ onSelect, clienteSeleccionado }: Props) 
       setModo("buscar");
       setQuery("");
       
-      // Llamar a nuestra API para enviar el correo si el cliente tiene email
-      if (form.email) {
+      // Llamar a nuestra API para enviar el correo si el cliente tiene email y está habilitado
+      if (enviarBienvenida && form.email) {
         try {
           await fetch('/api/send-welcome', {
             method: 'POST',
@@ -98,6 +128,7 @@ export default function ClientePicker({ onSelect, clienteSeleccionado }: Props) 
           </div>
         </div>
         <button
+          type="button"
           onClick={() => onSelect(CLIENTE_VACIO)}
           className="text-xs text-[var(--ts-red)] hover:underline"
         >
@@ -112,6 +143,7 @@ export default function ClientePicker({ onSelect, clienteSeleccionado }: Props) 
       {/* Tabs */}
       <div className="flex border-b border-[var(--ts-border)]">
         <button
+          type="button"
           onClick={() => setModo("buscar")}
           className={`flex-1 flex items-center justify-center gap-2 py-3 text-sm font-medium transition-colors ${
             modo === "buscar"
@@ -122,6 +154,7 @@ export default function ClientePicker({ onSelect, clienteSeleccionado }: Props) 
           <Search className="w-4 h-4" /> Buscar cliente existente
         </button>
         <button
+          type="button"
           onClick={() => setModo("nuevo")}
           className={`flex-1 flex items-center justify-center gap-2 py-3 text-sm font-medium transition-colors ${
             modo === "nuevo"
@@ -141,10 +174,10 @@ export default function ClientePicker({ onSelect, clienteSeleccionado }: Props) 
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--ts-text-muted)]" />
               <input
                 type="text"
-                placeholder="Buscar por empresa, RIF o contacto..."
+                placeholder="Buscar por empresa, RIF/cédula, contacto o teléfono..."
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                className="w-full pl-9 pr-4 py-2.5 border border-[var(--ts-border)] rounded-lg text-sm focus:outline-none focus:border-[var(--ts-red)] focus:ring-1 focus:ring-[#c9242b]/30"
+                className="w-full pl-9 pr-4 py-2.5 border border-[var(--ts-border)] rounded-lg text-base sm:text-sm focus:outline-none focus:border-[var(--ts-red)] focus:ring-1 focus:ring-[#c9242b]/30"
               />
             </div>
 
@@ -157,6 +190,7 @@ export default function ClientePicker({ onSelect, clienteSeleccionado }: Props) 
                 {resultados.map((c) => (
                   <li key={c.id}>
                     <button
+                      type="button"
                       onClick={() => onSelect(c)}
                       className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg hover:bg-[var(--ts-bg)] transition-colors text-left"
                     >
@@ -194,6 +228,7 @@ export default function ClientePicker({ onSelect, clienteSeleccionado }: Props) 
               <div className="text-center py-4">
                 <p className="text-sm text-[var(--ts-text-muted)]">No encontrado.</p>
                 <button
+                  type="button"
                   onClick={() => { setModo("nuevo"); setForm({ ...CLIENTE_VACIO, empresa: query }); }}
                   className="mt-2 text-sm text-[var(--ts-red)] hover:underline font-medium"
                 >
@@ -239,6 +274,7 @@ export default function ClientePicker({ onSelect, clienteSeleccionado }: Props) 
                   { val: "tecnico",        label: "Técnico / Instalador" },
                 ].map(({ val, label }) => (
                   <button
+                    type="button"
                     key={val}
                     onClick={() => setForm(f => ({ ...f, tipo: val as Cliente["tipo"] }))}
                     className={`flex-1 py-2 text-sm rounded-lg border font-medium transition-colors ${
@@ -312,9 +348,10 @@ export default function ClientePicker({ onSelect, clienteSeleccionado }: Props) 
             </div>
 
             <button
+              type="button"
               onClick={guardarNuevoCliente}
               disabled={guardando || (!form.empresa && !form.contacto)}
-              className="w-full bg-[var(--ts-red)] hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-[var(--ts-text-primary)] font-semibold py-2.5 rounded-lg text-sm transition-colors"
+              className="w-full min-h-[44px] bg-[var(--ts-red)] hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold py-2.5 rounded-lg text-sm transition-colors"
             >
               {guardando ? "Guardando..." : "Guardar y usar este cliente"}
             </button>
