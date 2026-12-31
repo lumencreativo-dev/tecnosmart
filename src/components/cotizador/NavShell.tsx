@@ -14,7 +14,7 @@ import {
   Calendar, ClipboardCheck, HardHat, Boxes, User as UserIcon,
   CreditCard, Truck, ArrowUpDown, LifeBuoy, Ticket, ShieldCheck,
   BookOpen, Megaphone, Send, MessageSquare, Search, Zap,
-  Calculator, AlertOctagon, PhoneCall, Radio, Eye
+  Calculator, AlertOctagon, PhoneCall, Radio, Eye, Video
 } from "lucide-react";
 import { useUsuario } from "@/hooks/useUsuario";
 import { supabase } from "@/lib/supabase/client";
@@ -57,6 +57,7 @@ export interface SidebarSection {
 const MODULE_COLORS: Record<string, { bg: string; text: string; border: string }> = {
   "/dashboard": { bg: "bg-red-500/15", text: "text-red-400", border: "border-red-500/30" },
   "/crm": { bg: "bg-amber-500/15", text: "text-amber-400", border: "border-amber-500/30" },
+  "/nueva/armador-cctv": { bg: "bg-red-500/15", text: "text-red-400", border: "border-red-500/30" },
   "/facturacion": { bg: "bg-emerald-500/15", text: "text-emerald-400", border: "border-emerald-500/30" },
   "/historial-facturas": { bg: "bg-teal-500/15", text: "text-teal-400", border: "border-teal-500/30" },
   "/clientes": { bg: "bg-cyan-500/15", text: "text-cyan-400", border: "border-cyan-500/30" },
@@ -96,6 +97,7 @@ const SIDEBAR_SECTIONS: SidebarSection[] = [
     permisoGrupo: "ventas",
     items: [
       { href: "/crm",                icon: FileEdit, label: "Cotizaciones & CRM", permiso: "ventas.cotizar" },
+      { href: "/nueva/armador-cctv", icon: Video,    label: "Armador CCTV", keywords: "camaras kit dvr nvr presupuesto cctv", permiso: ["ventas.cotizar", "proyectos.crear_ordenes"] },
       { href: "/facturacion",        icon: Receipt,  label: "Facturación",        permiso: "ventas.facturar" },
       { href: "/historial-facturas", icon: History,  label: "Historial de Facturas", permiso: "ventas.ver_global" },
       { href: "/clientes",          icon: Users,    label: "Directorio de Clientes", permiso: "ventas.clientes" },
@@ -227,6 +229,7 @@ const SECCIONES_TECNICO: SidebarSection[] = [
       { href: "/actas",        icon: ClipboardCheck, label: "Actas de Entrega & Firma", featureFlag: "actasFirma" },
       { href: "/agenda",       icon: Calendar,       label: "Calendario",   keywords: "agenda obras" },
       { href: "/herramientas", icon: Calculator,     label: "Cálculos CCTV & Campo" },
+      { href: "/nueva/armador-cctv", icon: Video,    label: "Armador CCTV", keywords: "camaras kit dvr nvr cctv" },
       { href: "/cuadrillas",   icon: HardHat,        label: "Mi Cuadrilla" },
     ],
   },
@@ -425,6 +428,14 @@ export default function NavShell({ children }: { children: React.ReactNode }) {
       icon: FileEdit,
       color: "bg-red-500/10 text-[var(--ts-red)] border-red-500/20",
       permiso: "ventas.cotizar",
+    },
+    {
+      label: "Armador CCTV",
+      desc: "Armar kit análogo o IP",
+      href: "/nueva/armador-cctv",
+      icon: Video,
+      color: "bg-red-500/10 text-[var(--ts-red)] border-red-500/20",
+      permiso: ["ventas.cotizar", "proyectos.crear_ordenes"],
     },
     {
       label: "Facturación",
@@ -784,7 +795,10 @@ export default function NavShell({ children }: { children: React.ReactNode }) {
                 <span>TecnoSmart Portal</span>
                 <span>/</span>
                 <span className="text-[var(--ts-text-primary)] font-bold capitalize">
-                  {pathname.split("/").filter(Boolean).pop() || "Dashboard"}
+                  {(() => {
+                    const last = pathname.split("/").filter(Boolean).pop() || "Dashboard";
+                    return last === "armador-cctv" ? "Armador CCTV" : last;
+                  })()}
                 </span>
               </div>
 
@@ -1336,7 +1350,12 @@ export default function NavShell({ children }: { children: React.ReactNode }) {
 
             <div className="grid grid-cols-2 gap-2.5">
               {ACCIONES_RAPIDAS.map((action, i) => {
-                if (action.permiso && !tienePermiso(permisosUsuario, action.permiso)) return null;
+                const permitido = !action.permiso || (
+                  Array.isArray(action.permiso)
+                    ? action.permiso.some((p) => tienePermiso(permisosUsuario, p))
+                    : tienePermiso(permisosUsuario, action.permiso)
+                );
+                if (!permitido) return null;
                 const Icon = action.icon;
                 return (
                   <Link

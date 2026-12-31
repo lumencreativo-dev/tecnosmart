@@ -5,6 +5,7 @@
 "use client";
 
 import { useState, useEffect, useMemo, useCallback } from "react";
+import Link from "next/link";
 import {
   Plus, Search, Filter, Wrench, HardHat, Calendar, Clock,
   CheckCircle2, AlertTriangle, XCircle, PlayCircle, PauseCircle,
@@ -13,7 +14,7 @@ import {
   ClipboardList, ArrowRight, Zap, SlidersHorizontal, X,
   LayoutGrid, Trash2, RotateCcw, FileSpreadsheet, Receipt,
   AlertCircle, ShieldAlert, Check, ArrowLeft,
-  Phone, MessageSquare, Navigation, ExternalLink
+  Phone, MessageSquare, Navigation, ExternalLink, Video
 } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { useUsuario } from "@/hooks/useUsuario";
@@ -199,6 +200,11 @@ export default function OrdenesTrabajoManager() {
   const actasEnabled = useActasFirmaEnabled();
   const puedeVerPropias = tienePermiso(permisosUsuario, "proyectos.ver_propias") || esTecnicoAliado;
   const puedeInformes = actasEnabled && tienePermiso(permisosUsuario, "proyectos.actas");
+  const puedeArmarCctv =
+    !esTecnicoAliado &&
+    (tienePermiso(permisosUsuario, "ventas.cotizar") ||
+      tienePermiso(permisosUsuario, "proyectos.crear_ordenes") ||
+      tienePermiso(permisosUsuario, "proyectos.ver_propias"));
 
   const [ordenes, setOrdenes] = useState<OrdenTrabajo[]>([]);
   const [papelera, setPapelera] = useState<OrdenTrabajo[]>([]);
@@ -1665,6 +1671,28 @@ export default function OrdenesTrabajoManager() {
                   <Package className="w-3.5 h-3.5" /> Materiales
                 </button>
               )}
+              {puedeArmarCctv && (() => {
+                const servLow = (ordenActual.tipo_servicio || "").toLowerCase();
+                const reqCat = (ordenActual.requerimiento as Record<string, unknown> | null)?.categoria;
+                const esCctvOVisita =
+                  ordenActual.tipo_mision === "visita" ||
+                  reqCat === "cctv" ||
+                  servLow.includes("cctv") ||
+                  servLow.includes("cámara") ||
+                  servLow.includes("camara");
+                return (
+                  <Link
+                    href={`/nueva/armador-cctv?orden_id=${ordenActual.id}`}
+                    className={`min-h-[44px] flex items-center gap-1.5 text-xs px-3.5 py-2 rounded-xl font-bold transition-colors ${
+                      esCctvOVisita
+                        ? "bg-[#c9242b] text-white hover:bg-[#a91c22]"
+                        : "border ts-border hover:bg-[var(--ts-surface-2)] ts-text"
+                    }`}
+                  >
+                    <Video className="w-3.5 h-3.5" /> Armar Kit CCTV
+                  </Link>
+                );
+              })()}
               {puedeInformes && (
                 <button
                   type="button"
