@@ -4,8 +4,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
-import { HardHat, Users, X, CheckCircle2, Loader2, Search, Star, UserCheck, ArrowLeft, AlertTriangle, Zap } from "lucide-react";
+import { useState, useEffect, useMemo, useRef } from "react";
+import { HardHat, Users, X, CheckCircle2, Loader2, Search, Star, UserCheck, ArrowLeft, AlertTriangle } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { useUsuario } from "@/hooks/useUsuario";
 import { registrarEventoOrden } from "@/lib/misiones";
@@ -43,8 +43,6 @@ export interface OrdenAgendaRef {
 const normalizarTexto = (txt: string) =>
   txt.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 
-const ROLES_NO_CAMPO = new Set(["vendedor", "administrador"]);
-
 export default function CuadrillaPicker({
   orden,
   onClose,
@@ -76,6 +74,8 @@ export default function CuadrillaPicker({
   const [query, setQuery] = useState("");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const onDraftChangeRef = useRef(onDraftChange);
+  onDraftChangeRef.current = onDraftChange;
 
   useEffect(() => {
     supabase
@@ -85,13 +85,7 @@ export default function CuadrillaPicker({
       .order("nombre")
       .then(({ data }) => {
         if (data) {
-          const elegibles = (data as unknown as Tecnico[]).filter((t) => {
-            const nom = normalizarTexto(t.nombre || "");
-            if (!nom || nom.includes("test") || nom.includes("prueba")) return false;
-            if (ROLES_NO_CAMPO.has(t.rol_id)) return false;
-            return true;
-          });
-          setTecnicos(elegibles);
+          setTecnicos(data as unknown as Tecnico[]);
         }
       });
   }, []);
@@ -113,16 +107,16 @@ export default function CuadrillaPicker({
   }, [ordenesExistentes]);
 
   useEffect(() => {
-    if (!onDraftChange) return;
+    if (!onDraftChangeRef.current) return;
     const liderObj = tecnicos.find((t) => t.id === lider);
     const ayuObjs = ayudantes
       .map((id) => tecnicos.find((t) => t.id === id)?.nombre)
       .filter(Boolean) as string[];
-    onDraftChange(lider, ayudantes, {
+    onDraftChangeRef.current(lider, ayudantes, {
       liderNombre: liderObj?.nombre,
       ayudantesNombres: ayuObjs,
     });
-  }, [lider, ayudantes, tecnicos, onDraftChange]);
+  }, [lider, ayudantes, tecnicos]);
 
   const diaObjetivo = (fechaObjetivo || "").slice(0, 10);
   const horaObjetivo = fechaObjetivo && fechaObjetivo.includes("T") ? fechaObjetivo.slice(11, 16) : "";
@@ -163,33 +157,26 @@ export default function CuadrillaPicker({
     return mapa;
   }, [ordenesDia, diaObjetivo, horaObjetivo, orden.id]);
 
-  const aplicarPareja = (nombreLider: string, nombreAyudante: string) => {
-    const l = tecnicos.find((t) => normalizarTexto(t.nombre).includes(normalizarTexto(nombreLider)));
-    const a = tecnicos.find((t) => normalizarTexto(t.nombre).includes(normalizarTexto(nombreAyudante)));
-    if (l) {
-      setLider(l.id);
-      setAyudantes(a && a.id !== l.id ? [a.id] : []);
+  const tecnicosFiltrados = tecnicos.filter(t =>
+    !query ||
+    normalizarTexto(t.nombre || "").includes(normalizarTexto(query)) ||
+    normalizarTexto(t.roles?.nombre || t.rol_id || "").includes(normalizarTexto(query)) ||
+    normalizarTexto(t.email || "").includes(normalizarTexto(query))
+  );
+
+  const seleccionarLider = (id: string) => {
+    if (lider === id) {
+      setLider("");
+    } else {
+      setLider(id);
+      setAyudantes(prev => prev.filter(a => a !== id));
     }
   };
 
-  const parejaGregorioRaymond = useMemo(() => {
-    const l = tecnicos.find((t) => normalizarTexto(t.nombre).includes("gregorio"));
-    const a = tecnicos.find((t) => normalizarTexto(t.nombre).includes("raymond"));
-    return { disponible: Boolean(l), l, a };
-  }, [tecnicos]);
-
-  const parejaOscarIbrahim = useMemo(() => {
-    const l = tecnicos.find((t) => normalizarTexto(t.nombre).includes("oscar"));
-    const a = tecnicos.find((t) => normalizarTexto(t.nombre).includes("ibrahim"));
-    return { disponible: Boolean(l), l, a };
-  }, [tecnicos]);
-
-  const tecnicosFiltrados = tecnicos.filter(t =>
-    !query || normalizarTexto(t.nombre).includes(normalizarTexto(query)) || normalizarTexto(t.email).includes(normalizarTexto(query))
-  );
-
   const toggleAyudante = (id: string) => {
-    if (id === lider) return; // El líder no puede ser ayudante
+    if (lider === id) {
+      setLider("");
+    }
     setAyudantes(prev =>
       prev.includes(id) ? prev.filter(a => a !== id) : [...prev, id]
     );
@@ -241,74 +228,78 @@ export default function CuadrillaPicker({
     const infoCarga = cargaPorTecnico[t.id];
 
     return (
-      <div className={`flex items-center gap-3 p-2.5 rounded-xl border transition-all ${
-        esLider ? "border-[var(--ts-red)] bg-red-50 dark:bg-red-900/10"
-        : esAyudante ? "border-blue-400 bg-blue-50 dark:bg-blue-900/10"
+      <div className={`flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3 p-3 rounded-xl border transition-all ${
+        esLider ? "border-[var(--ts-red)] bg-red-500/10"
+        : esAyudante ? "border-blue-500 bg-blue-500/10"
         : "ts-border hover:bg-[var(--ts-surface-2)]"
       }`}>
-        {/* Avatar */}
-        <div className="w-9 h-9 rounded-full overflow-hidden bg-[var(--ts-surface-2)] border ts-border shrink-0 flex items-center justify-center text-sm font-bold ts-text-muted">
-          {t.avatar_url ? (
-            <img src={t.avatar_url} alt={t.nombre} className="w-full h-full object-cover" />
-          ) : (
-            t.nombre.substring(0, 2).toUpperCase()
-          )}
-        </div>
-
-        {/* Info */}
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <p className="text-xs font-bold ts-text truncate">{t.nombre}</p>
-            {esLider && <Star className="w-3 h-3 text-[var(--ts-red)] shrink-0" aria-label="Técnico Líder" />}
-            {infoCarga && infoCarga.misionesDia > 0 && (
-              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-500 border border-amber-500/30">
-                {infoCarga.misionesDia} hoy
-              </span>
+        <div className="flex items-center gap-2.5 flex-1 min-w-0">
+          {/* Avatar */}
+          <div className="w-10 h-10 rounded-full overflow-hidden bg-[var(--ts-surface-2)] border ts-border shrink-0 flex items-center justify-center text-sm font-bold ts-text-muted">
+            {t.avatar_url ? (
+              <img src={t.avatar_url} alt={t.nombre} className="w-full h-full object-cover" />
+            ) : (
+              (t.nombre || "US").substring(0, 2).toUpperCase()
             )}
           </div>
-          <p className="text-[11px] ts-text-muted truncate">{t.roles?.nombre || t.rol_id}</p>
-          {infoCarga?.choque && (
-            <p className="text-[10px] font-bold text-red-400 flex items-center gap-1 mt-0.5">
-              <AlertTriangle className="w-3 h-3 shrink-0" /> {infoCarga.choque}
-            </p>
-          )}
+
+          {/* Info sin truncar nombre en móvil */}
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <p className="text-sm sm:text-xs font-bold ts-text break-words">{t.nombre}</p>
+              {esLider && (
+                <span className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-[var(--ts-red)] text-white">
+                  Líder
+                </span>
+              )}
+              {esAyudante && (
+                <span className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-blue-600 text-white">
+                  Ayudante
+                </span>
+              )}
+              {infoCarga && infoCarga.misionesDia > 0 && (
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-500 border border-amber-500/30">
+                  {infoCarga.misionesDia} hoy
+                </span>
+              )}
+            </div>
+            <p className="text-xs sm:text-[11px] ts-text-muted break-words">{t.roles?.nombre || t.rol_id}</p>
+            {infoCarga?.choque && (
+              <p className="text-[11px] font-bold text-red-400 flex items-center gap-1 mt-0.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" /> {infoCarga.choque}
+              </p>
+            )}
+          </div>
         </div>
 
-        {/* Botones acción */}
-        <div className="flex gap-1.5 shrink-0">
+        {/* Botones acción táctiles (>=44px) */}
+        <div className="grid grid-cols-2 sm:flex gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => {
-              if (esLider) { setLider(""); }
-              else {
-                setLider(t.id);
-                setAyudantes(prev => prev.filter(a => a !== t.id));
-              }
-            }}
-            title="Asignar como Técnico Líder"
-            className={`min-h-[40px] sm:min-h-0 flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg transition-colors font-bold ${
+            onClick={() => seleccionarLider(t.id)}
+            title="Asignar como Líder"
+            className={`min-h-[44px] sm:min-h-[36px] flex items-center justify-center gap-1.5 text-xs px-3 py-2 rounded-xl transition-colors font-bold ${
               esLider
-                ? "bg-[var(--ts-red)] text-white"
+                ? "bg-[var(--ts-red)] text-white shadow-xs"
                 : "border ts-border ts-text-muted hover:border-[var(--ts-red)] hover:text-[var(--ts-red)]"
             }`}
           >
-            <Star className="w-3 h-3" />
-            Líder
+            <Star className="w-3.5 h-3.5" />
+            <span>{esLider ? "Líder ✓" : "Líder"}</span>
           </button>
 
           <button
             type="button"
             onClick={() => toggleAyudante(t.id)}
-            disabled={esLider}
             title="Agregar como Ayudante"
-            className={`min-h-[40px] sm:min-h-0 flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg transition-colors disabled:opacity-30 font-bold ${
+            className={`min-h-[44px] sm:min-h-[36px] flex items-center justify-center gap-1.5 text-xs px-3 py-2 rounded-xl transition-colors font-bold ${
               esAyudante
-                ? "bg-blue-600 text-white"
+                ? "bg-blue-600 text-white shadow-xs"
                 : "border ts-border ts-text-muted hover:border-blue-500 hover:text-blue-500"
             }`}
           >
-            <Users className="w-3 h-3" />
-            Ayudante
+            <Users className="w-3.5 h-3.5" />
+            <span>{esAyudante ? "Ayudante ✓" : "Ayudante"}</span>
           </button>
         </div>
       </div>
@@ -317,63 +308,28 @@ export default function CuadrillaPicker({
 
   const contenido = (
     <>
-      {/* Atajos de parejas habituales */}
-      <div className="px-4 pt-3 pb-2 border-b ts-border space-y-2">
-        <p className="text-[11px] font-bold ts-text-muted uppercase flex items-center gap-1">
-          <Zap className="w-3.5 h-3.5 text-amber-400" /> Parejas habituales
-        </p>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <button
-            type="button"
-            disabled={!parejaGregorioRaymond.disponible}
-            onClick={() => aplicarPareja("gregorio", "raymond")}
-            className={`min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl border text-xs font-bold transition-all disabled:opacity-40 ${
-              lider && parejaGregorioRaymond.l?.id === lider
-                ? "border-[var(--ts-red)] bg-red-500/10 text-[var(--ts-red)]"
-                : "ts-border bg-[var(--ts-surface-2)] ts-text hover:border-[var(--ts-red)]"
-            }`}
-          >
-            <span>Gregorio + Raymond</span>
-            <HardHat className="w-3.5 h-3.5 shrink-0" />
-          </button>
-          <button
-            type="button"
-            disabled={!parejaOscarIbrahim.disponible}
-            onClick={() => aplicarPareja("oscar", "ibrahim")}
-            className={`min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl border text-xs font-bold transition-all disabled:opacity-40 ${
-              lider && parejaOscarIbrahim.l?.id === lider
-                ? "border-[var(--ts-red)] bg-red-500/10 text-[var(--ts-red)]"
-                : "ts-border bg-[var(--ts-surface-2)] ts-text hover:border-[var(--ts-red)]"
-            }`}
-          >
-            <span>Óscar + Ibrahim</span>
-            <HardHat className="w-3.5 h-3.5 shrink-0" />
-          </button>
-        </div>
-      </div>
-
       {/* Resumen actual */}
       {(lider || ayudantes.length > 0) && (
-        <div className="px-4 py-2.5 border-b ts-border bg-[var(--ts-surface-2)]">
+        <div className="px-3 sm:px-4 py-2.5 border-b ts-border bg-[var(--ts-surface-2)]">
           <div className="flex items-center justify-between mb-1.5">
             <p className="text-[11px] font-bold ts-text-muted uppercase">Cuadrilla Seleccionada</p>
             <button
               type="button"
               onClick={() => { setLider(""); setAyudantes([]); }}
-              className="text-[11px] text-red-400 hover:underline font-semibold"
+              className="text-xs text-red-400 hover:underline font-semibold py-1 px-2"
             >
               Limpiar
             </button>
           </div>
           <div className="flex flex-wrap gap-2">
             {lider && (
-              <div className="flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full bg-[var(--ts-red)]/10 text-[var(--ts-red)] border border-[var(--ts-red)]/30 font-bold">
+              <div className="flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full bg-[var(--ts-red)]/15 text-[var(--ts-red)] border border-[var(--ts-red)]/30 font-bold">
                 <Star className="w-3 h-3" />
                 {tecnicos.find(t => t.id === lider)?.nombre || "Líder"}
               </div>
             )}
             {ayudantes.map(id => (
-              <div key={id} className="flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full bg-blue-100 dark:bg-blue-900/20 text-blue-600 border border-blue-200 dark:border-blue-900/30 font-bold">
+              <div key={id} className="flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full bg-blue-500/15 text-blue-500 border border-blue-500/30 font-bold">
                 <Users className="w-3 h-3" />
                 {tecnicos.find(t => t.id === id)?.nombre || "Ayudante"}
               </div>
@@ -385,21 +341,21 @@ export default function CuadrillaPicker({
       {/* Búsqueda */}
       <div className="p-3 sm:p-4 border-b ts-border">
         <div className="relative">
-          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 ts-text-muted" />
+          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 ts-text-muted" />
           <input
             type="text"
             value={query}
             onChange={e => setQuery(e.target.value)}
-            placeholder="Buscar técnico activo por nombre..."
-            className="w-full text-base sm:text-xs min-h-[44px] sm:min-h-0 pl-9 pr-3 py-2 rounded-lg border ts-border bg-[var(--ts-surface-2)] ts-text focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)]"
+            placeholder="Buscar persona por nombre o rol..."
+            className="w-full text-base sm:text-xs min-h-[44px] sm:min-h-0 pl-9 pr-3 py-2 rounded-xl border ts-border bg-[var(--ts-surface-2)] ts-text focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)]"
           />
         </div>
       </div>
 
-      {/* Lista de técnicos */}
-      <div className={`flex-1 overflow-y-auto p-3 sm:p-4 space-y-2 ${embedded ? "max-h-[340px]" : ""}`}>
+      {/* Lista de usuarios activos */}
+      <div className={`p-3 sm:p-4 space-y-2.5 ${embedded ? "" : "flex-1 overflow-y-auto"}`}>
         <p className="text-xs ts-text-muted mb-1">
-          Solo usuarios activos de campo. Selecciona 1 Líder y ayudantes opcionales.
+          Todos los usuarios activos son seleccionables. Elige 1 Líder y ayudantes opcionales.
         </p>
         {tecnicosFiltrados.map(t => <TecnicoRow key={t.id} t={t} />)}
         {tecnicosFiltrados.length === 0 && (

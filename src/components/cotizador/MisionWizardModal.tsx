@@ -301,12 +301,12 @@ export default function MisionWizardModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm sm:p-4"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 backdrop-blur-sm sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="ts-surface w-full h-full sm:h-auto sm:max-h-[92vh] sm:max-w-2xl sm:rounded-2xl flex flex-col shadow-2xl border-0 sm:border ts-border overflow-hidden">
+      <div className="ts-surface w-full h-[100dvh] sm:h-auto sm:max-h-[92vh] sm:max-w-2xl sm:rounded-2xl flex flex-col shadow-2xl border-0 sm:border ts-border overflow-hidden">
         {/* Header + Barra de progreso */}
         <div className="p-4 sm:p-5 border-b ts-border bg-[var(--ts-surface)] shrink-0">
           <div className="flex items-center justify-between mb-3">
@@ -757,8 +757,8 @@ export default function MisionWizardModal({
           )}
         </div>
 
-        {/* Footer grande táctil */}
-        <div className="p-4 sm:p-5 border-t ts-border bg-[var(--ts-surface)] flex items-center justify-between gap-3 shrink-0">
+        {/* Footer grande táctil (por encima de safe-area en móvil) */}
+        <div className="p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:p-5 border-t ts-border bg-[var(--ts-surface)] flex items-center justify-between gap-3 shrink-0">
           {fase > 1 ? (
             <button
               type="button"
