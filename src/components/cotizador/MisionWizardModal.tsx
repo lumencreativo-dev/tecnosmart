@@ -25,6 +25,12 @@ import {
   formatNombreCliente,
   registrarEventoOrden,
 } from "@/lib/misiones";
+import {
+  CONFIG_REQUERIMIENTOS,
+  resolverCategoriaRequerimiento,
+  generarResumenRequerimiento,
+  DatosRequerimiento,
+} from "@/lib/requerimientos";
 
 interface ClienteOption {
   id: string;
@@ -38,8 +44,9 @@ const SERVICIOS = [
   "CCTV",
   "Starlink",
   "Redes",
-  "Mantenimiento",
-  "Eléctrico",
+  "Soporte / Falla",
+  "Domótica",
+  "Respaldo Energético",
   "Fibra Óptica",
   "Alarmas",
   "Control de Acceso",
@@ -89,6 +96,10 @@ export default function MisionWizardModal({
   const [clienteId, setClienteId] = useState<string>(initialData?.cliente_id || "");
   const [clientePickerObj, setClientePickerObj] = useState<Cliente | null>(null);
   const [descripcion, setDescripcion] = useState(initialData?.descripcion_alcance || "");
+  const [alcanceEditadoManual, setAlcanceEditadoManual] = useState(Boolean(initialData?.descripcion_alcance));
+  const [respuestasReq, setRespuestasReq] = useState<Record<string, string | string[]>>({});
+  const [urgenciaReq, setUrgenciaReq] = useState<"Normal" | "Urgente">("Normal");
+  const [zonaReq, setZonaReq] = useState("");
 
   // Fase 2 — ¿Cuándo y dónde?
   const [fecha, setFecha] = useState("");
@@ -149,11 +160,62 @@ export default function MisionWizardModal({
     return `${fecha}T${horaEfectiva}:00-04:00`;
   }, [fecha, hora]);
 
+  const categoriaReq = useMemo(
+    () => resolverCategoriaRequerimiento(tipoServicio, tipoMision),
+    [tipoServicio, tipoMision]
+  );
+
+  const configCuestionario = useMemo(
+    () => CONFIG_REQUERIMIENTOS[categoriaReq],
+    [categoriaReq]
+  );
+
+  const hayAlgunaRespuestaReq = useMemo(() => {
+    const tieneEspec = Object.values(respuestasReq).some((v) =>
+      Array.isArray(v) ? v.length > 0 : typeof v === "string" && v.trim().length > 0
+    );
+    return tieneEspec || Boolean(zonaReq.trim()) || urgenciaReq === "Urgente";
+  }, [respuestasReq, zonaReq, urgenciaReq]);
+
+  // Autollenar Alcance con resumen legible cuando no ha sido editado manualmente
+  useEffect(() => {
+    if (alcanceEditadoManual) return;
+    if (!tipoServicio && !hayAlgunaRespuestaReq) return;
+    const resumen = generarResumenRequerimiento({
+      categoria: categoriaReq,
+      servicio: tipoServicio,
+      respuestas: respuestasReq,
+      urgencia: hayAlgunaRespuestaReq ? urgenciaReq : undefined,
+      zona: zonaReq,
+    });
+    if (resumen) {
+      setDescripcion(resumen);
+    }
+  }, [alcanceEditadoManual, categoriaReq, tipoServicio, respuestasReq, urgenciaReq, zonaReq, hayAlgunaRespuestaReq]);
+
+  const setRespuestaUnica = (preguntaId: string, opcion: string) => {
+    setRespuestasReq((prev) => ({
+      ...prev,
+      [preguntaId]: prev[preguntaId] === opcion ? "" : opcion,
+    }));
+  };
+
+  const toggleRespuestaMultiple = (preguntaId: string, opcion: string) => {
+    setRespuestasReq((prev) => {
+      const actual = Array.isArray(prev[preguntaId]) ? (prev[preguntaId] as string[]) : [];
+      const existe = actual.includes(opcion);
+      return {
+        ...prev,
+        [preguntaId]: existe ? actual.filter((o) => o !== opcion) : [...actual, opcion],
+      };
+    });
+  };
+
   const validarFase = (f: number): string | null => {
     if (f === 1) {
       if (!tipoServicio) return "Selecciona el tipo de servicio.";
       if (!clienteId) return "Busca y selecciona un cliente, o crea uno nuevo.";
-      if (!descripcion.trim()) return "Describe en una frase qué se va a hacer.";
+      if (!descripcion.trim()) return "Describe en una frase qué se va a hacer o responde el cuestionario.";
     }
     if (f === 2) {
       if (!direccion.trim() && !ubicacionUrl.trim()) {
@@ -201,12 +263,23 @@ export default function MisionWizardModal({
     const tieneCuadrilla = Boolean(liderId);
     const estadoInicial = tieneFecha && tieneCuadrilla ? "programado" : "pendiente";
 
+    const requerimientoPayload: DatosRequerimiento | Record<string, never> = hayAlgunaRespuestaReq
+      ? {
+          categoria: categoriaReq,
+          servicio: tipoServicio,
+          respuestas: respuestasReq,
+          urgencia: urgenciaReq,
+          zona: zonaReq.trim() || undefined,
+        }
+      : {};
+
     const payload: Record<string, unknown> = {
       tipo_mision: tipoMision,
       tipo_flujo: tipoMision === "visita" ? "con_inspeccion" : "directo",
       estado: estadoInicial,
       tipo_servicio: tipoServicio,
       descripcion_alcance: descripcion.trim(),
+      requerimiento: requerimientoPayload,
       direccion_obra: direccion.trim() || ubicacionUrl.trim() || null,
       ubicacion_url: ubicacionUrl.trim() || null,
       duracion_estimada_min: duracionMin,
@@ -423,8 +496,11 @@ export default function MisionWizardModal({
                     <button
                       key={srv}
                       type="button"
-                      onClick={() => setTipoServicio(srv)}
-                      className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                      onClick={() => {
+                        setTipoServicio(srv);
+                        setRespuestasReq({});
+                      }}
+                      className={`min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
                         tipoServicio === srv
                           ? "bg-[var(--ts-red)] text-white border-[var(--ts-red)]"
                           : "ts-border bg-[var(--ts-surface-2)] ts-text hover:border-[var(--ts-red)]/60"
@@ -435,6 +511,105 @@ export default function MisionWizardModal({
                   ))}
                 </div>
               </div>
+
+              {/* Cuestionario dinámico opcional según servicio elegido */}
+              {(tipoServicio || tipoMision === "soporte") && (
+                <div className="p-3.5 rounded-2xl bg-[var(--ts-surface-2)] border ts-border space-y-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black ts-text uppercase tracking-wide">
+                      {configCuestionario.titulo}
+                    </span>
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--ts-surface)] border ts-border ts-text-muted">
+                      Opcional
+                    </span>
+                  </div>
+
+                  {configCuestionario.preguntas.map((preg) => (
+                    <div key={preg.id} className="space-y-1.5">
+                      <label className="text-xs font-bold ts-text block">{preg.etiqueta}</label>
+
+                      {preg.tipo === "text" ? (
+                        <textarea
+                          rows={2}
+                          value={(respuestasReq[preg.id] as string) || ""}
+                          onChange={(e) =>
+                            setRespuestasReq((prev) => ({ ...prev, [preg.id]: e.target.value }))
+                          }
+                          placeholder={preg.placeholder || "Escribe aquí..."}
+                          className="w-full text-base sm:text-xs rounded-xl border ts-border bg-[var(--ts-surface)] ts-text px-3 py-2 focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)]"
+                        />
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5">
+                          {(preg.opciones || []).map((op) => {
+                            const activa =
+                              preg.tipo === "multi"
+                                ? Array.isArray(respuestasReq[preg.id]) &&
+                                  (respuestasReq[preg.id] as string[]).includes(op)
+                                : respuestasReq[preg.id] === op;
+                            return (
+                              <button
+                                key={op}
+                                type="button"
+                                onClick={() =>
+                                  preg.tipo === "multi"
+                                    ? toggleRespuestaMultiple(preg.id, op)
+                                    : setRespuestaUnica(preg.id, op)
+                                }
+                                className={`min-h-[44px] sm:min-h-[36px] px-3 py-2 rounded-xl text-xs font-bold border text-left whitespace-normal transition-all ${
+                                  activa
+                                    ? "bg-[var(--ts-red)] text-white border-[var(--ts-red)] shadow-xs"
+                                    : "ts-border bg-[var(--ts-surface)] ts-text-muted hover:border-[var(--ts-red)]/60 hover:ts-text"
+                                }`}
+                              >
+                                {op}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+
+                  {/* Preguntas comunes al final: Urgencia y Zona */}
+                  <div className="pt-2 border-t ts-border grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold ts-text block">Urgencia</label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(["Normal", "Urgente"] as const).map((u) => (
+                          <button
+                            key={u}
+                            type="button"
+                            onClick={() => {
+                              setUrgenciaReq(u);
+                              setPrioridad(u === "Urgente" ? "urgente" : "normal");
+                            }}
+                            className={`min-h-[44px] sm:min-h-[38px] px-3 rounded-xl text-xs font-bold border transition-all ${
+                              urgenciaReq === u
+                                ? u === "Urgente"
+                                  ? "bg-red-600 text-white border-red-600"
+                                  : "bg-[var(--ts-red)] text-white border-[var(--ts-red)]"
+                                : "ts-border bg-[var(--ts-surface)] ts-text-muted"
+                            }`}
+                          >
+                            {u}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold ts-text block">Zona del sitio</label>
+                      <input
+                        type="text"
+                        value={zonaReq}
+                        onChange={(e) => setZonaReq(e.target.value)}
+                        placeholder="Ej. Centro, Cabudare..."
+                        className="w-full text-base sm:text-xs min-h-[44px] sm:min-h-[38px] rounded-xl border ts-border bg-[var(--ts-surface)] ts-text px-3 py-2 focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Cliente: reutiliza ClientePicker del cotizador (sin correo de bienvenida) */}
               <div className="space-y-1.5">
@@ -458,13 +633,28 @@ export default function MisionWizardModal({
               </div>
 
               <div>
-                <label className="text-xs font-bold ts-text-muted uppercase mb-1.5 block">
-                  4. ¿Qué se va a hacer? (en una frase) *
-                </label>
-                <input
-                  type="text"
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-xs font-bold ts-text-muted uppercase">
+                    4. ¿Qué se va a hacer? (Alcance) *
+                  </label>
+                  {alcanceEditadoManual && (
+                    <button
+                      type="button"
+                      onClick={() => setAlcanceEditadoManual(false)}
+                      className="text-[11px] font-bold text-[var(--ts-red)] hover:underline"
+                    >
+                      Regenerar desde respuestas
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  rows={2}
                   value={descripcion}
-                  onChange={(e) => setDescripcion(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setDescripcion(val);
+                    setAlcanceEditadoManual(val.trim().length > 0);
+                  }}
                   placeholder="Ej. Instalar 4 cámaras Hikvision y configurar app móvil"
                   className="w-full text-base sm:text-xs min-h-[44px] rounded-xl border ts-border bg-[var(--ts-surface-2)] ts-text px-3 py-2 focus:outline-none focus:ring-1 focus:ring-[var(--ts-red)]"
                 />

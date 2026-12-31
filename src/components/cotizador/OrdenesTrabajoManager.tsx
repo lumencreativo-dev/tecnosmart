@@ -22,6 +22,7 @@ import InformeTecnicoWizard from "./InformeTecnicoWizard";
 import CuadrillaPicker from "./CuadrillaPicker";
 import RequisicionMateriales from "./RequisicionMateriales";
 import MisionWizardModal from "./MisionWizardModal";
+import { formatearRequerimientoParaDetalle } from "@/lib/requerimientos";
 import {
   TipoMision,
   ResultadoVisita,
@@ -67,6 +68,7 @@ interface OrdenTrabajo {
   estado: "pendiente" | "programado" | "inspeccion" | "en_ejecucion" | "pausado" | "completado" | "cancelado";
   tipo_servicio: string | null;
   descripcion_alcance: string | null;
+  requerimiento?: Record<string, unknown> | null;
   direccion_obra: string | null;
   fecha_visita: string | null;
   fecha_ejecucion: string | null;
@@ -1392,6 +1394,24 @@ export default function OrdenesTrabajoManager() {
                 <p className="text-sm ts-text bg-[var(--ts-surface-2)] p-3 rounded-lg whitespace-pre-line">{ordenActual.descripcion_alcance}</p>
               </div>
             )}
+
+            {(() => {
+              const reqFilas = formatearRequerimientoParaDetalle(ordenActual.requerimiento);
+              if (reqFilas.length === 0) return null;
+              return (
+                <div>
+                  <p className="text-xs font-bold ts-text-muted uppercase mb-2">Requerimiento</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-[var(--ts-surface-2)] p-3 rounded-xl border ts-border">
+                    {reqFilas.map((item) => (
+                      <div key={item.etiqueta} className="text-xs">
+                        <span className="ts-text-muted block text-[11px]">{item.etiqueta}</span>
+                        <span className="font-bold ts-text">{item.valor}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
 
             {(ordenActual.direccion_obra || ordenActual.ubicacion_url) && (
               <div className="space-y-1.5 bg-[var(--ts-surface-2)] p-3 rounded-lg">
