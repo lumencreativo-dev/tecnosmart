@@ -76,6 +76,85 @@ export async function insertarRequisicionesPendientes(
   };
 }
 
+export async function despacharRequisicion(
+  client: SupabaseClient,
+  item: { id: string; producto_id: string | null; cantidad_salida: number; estado: string },
+  usuarioId?: string | null
+): Promise<boolean> {
+  if (item.estado !== "pendiente") return false;
+  const esMock = !usuarioId || usuarioId === "00000000-0000-0000-0000-000000000000";
+
+  const { data: updated, error } = await client
+    .from("requisicion_materiales")
+    .update({
+      estado: "despachado",
+      aprobado_por: esMock ? null : usuarioId,
+      fecha_despacho: new Date().toISOString(),
+    })
+    .eq("id", item.id)
+    .eq("estado", "pendiente")
+    .select("id")
+    .maybeSingle();
+
+  if (error || !updated) return false;
+
+  if (item.producto_id && item.cantidad_salida > 0) {
+    const { data: prod } = await client
+      .from("productos")
+      .select("stock")
+      .eq("id", item.producto_id)
+      .single();
+
+    if (prod) {
+      await client
+        .from("productos")
+        .update({ stock: Math.max(0, Number(prod.stock || 0) - item.cantidad_salida) })
+        .eq("id", item.producto_id);
+    }
+  }
+  return true;
+}
+
+export async function retornarRequisicion(
+  client: SupabaseClient,
+  item: { id: string; producto_id: string | null; cantidad_salida: number; estado: string },
+  cantRetornoRaw: number
+): Promise<boolean> {
+  if (item.estado !== "despachado") return false;
+  const cantRetorno = Math.max(0, Math.min(item.cantidad_salida, Math.floor(cantRetornoRaw || 0)));
+  const nuevoEstado = cantRetorno >= item.cantidad_salida ? "retornado" : "consumido";
+
+  const { data: updated, error } = await client
+    .from("requisicion_materiales")
+    .update({
+      cantidad_retorno: cantRetorno,
+      estado: nuevoEstado,
+      fecha_retorno: new Date().toISOString(),
+    })
+    .eq("id", item.id)
+    .eq("estado", "despachado")
+    .select("id")
+    .maybeSingle();
+
+  if (error || !updated) return false;
+
+  if (item.producto_id && cantRetorno > 0) {
+    const { data: prod } = await client
+      .from("productos")
+      .select("stock")
+      .eq("id", item.producto_id)
+      .single();
+
+    if (prod) {
+      await client
+        .from("productos")
+        .update({ stock: Number(prod.stock || 0) + cantRetorno })
+        .eq("id", item.producto_id);
+    }
+  }
+  return true;
+}
+
 interface Requisicion {
   id: string;
   producto_id: string | null;
@@ -247,42 +326,26 @@ export default function RequisicionMateriales({
     setSaving(false);
   };
 
+  const recargarProductos = async () => {
+    const { data } = await supabase
+      .from("productos")
+      .select("id, nombre, codigo_sku, stock")
+      .order("nombre")
+      .limit(500);
+    if (data) setProductos(data as Producto[]);
+  };
+
   const despachar = async (item: Requisicion) => {
     setSaving(true);
-    await supabase.from("requisicion_materiales").update({
-      estado: "despachado",
-      aprobado_por: usuario?.id,
-      fecha_despacho: new Date().toISOString(),
-    }).eq("id", item.id);
-
-    // Reducir stock del producto
-    if (item.producto_id) {
-      const prod = productos.find(p => p.id === item.producto_id);
-      if (prod) {
-        await supabase.from("productos").update({ stock: Math.max(0, prod.stock - item.cantidad_salida) }).eq("id", item.producto_id);
-      }
-    }
-    await cargar();
+    await despacharRequisicion(supabase, item, usuario?.id);
+    await Promise.all([cargar(), recargarProductos()]);
     setSaving(false);
   };
 
   const registrarRetorno = async (item: Requisicion, cantRetorno: number) => {
     setSaving(true);
-    const nuevoEstado = cantRetorno >= item.cantidad_salida ? "retornado" : "consumido";
-    await supabase.from("requisicion_materiales").update({
-      cantidad_retorno: cantRetorno,
-      estado: nuevoEstado,
-      fecha_retorno: new Date().toISOString(),
-    }).eq("id", item.id);
-
-    // Reintegrar stock sobrante
-    if (item.producto_id && cantRetorno > 0) {
-      const prod = productos.find(p => p.id === item.producto_id);
-      if (prod) {
-        await supabase.from("productos").update({ stock: prod.stock + cantRetorno }).eq("id", item.producto_id);
-      }
-    }
-    await cargar();
+    await retornarRequisicion(supabase, item, cantRetorno);
+    await Promise.all([cargar(), recargarProductos()]);
     setSaving(false);
   };
 

@@ -13,6 +13,7 @@ import {
 import { supabase } from "@/lib/supabase/client";
 import { useUsuario } from "@/hooks/useUsuario";
 import { tienePermiso } from "@/lib/permissions";
+import { despacharRequisicion, retornarRequisicion } from "./RequisicionMateriales";
 
 interface RequisicionConOrden {
   id: string;
@@ -57,24 +58,55 @@ export default function MaterialesManager() {
   const cargarMateriales = useCallback(async () => {
     setLoading(true);
 
-    const { data, error } = await supabase
-      .from("requisicion_materiales")
-      .select(`
-        *,
-        orden:ordenes_trabajo!requisicion_materiales_orden_id_fkey(
-          numero,
-          tipo_servicio,
-          eliminada,
-          tecnico_lider:perfiles!ordenes_trabajo_tecnico_lider_id_fkey(nombre)
-        )
-      `)
-      .order("created_at", { ascending: false })
-      .limit(300);
+    // Consulta desacoplada para no depender de nombres rígidos de foreign keys en PostgREST
+    const [{ data: reqData, error: reqErr }, { data: ordData }, { data: perfData }] = await Promise.all([
+      supabase
+        .from("requisicion_materiales")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(300),
+      supabase
+        .from("ordenes_trabajo")
+        .select("id, numero, tipo_servicio, eliminada, tecnico_lider_id")
+        .limit(500),
+      supabase
+        .from("perfiles")
+        .select("id, nombre")
+        .limit(500),
+    ]);
 
-    if (!error && data) {
-      const activas = (data as any[]).filter(item => !item.orden?.eliminada);
-      setItems(activas as unknown as RequisicionConOrden[]);
+    if (reqErr) {
+      console.error("Error cargando requisiciones globales:", reqErr);
+      setItems([]);
+      setLoading(false);
+      return;
     }
+
+    const mapaPerf: Record<string, string> = {};
+    (perfData || []).forEach((p: any) => {
+      mapaPerf[p.id] = p.nombre;
+    });
+
+    const mapaOrden: Record<string, { numero: string; tipo_servicio: string; eliminada?: boolean; tecnico_lider?: { nombre: string } }> = {};
+    (ordData || []).forEach((o: any) => {
+      mapaOrden[o.id] = {
+        numero: o.numero,
+        tipo_servicio: o.tipo_servicio,
+        eliminada: o.eliminada,
+        tecnico_lider: o.tecnico_lider_id && mapaPerf[o.tecnico_lider_id]
+          ? { nombre: mapaPerf[o.tecnico_lider_id] }
+          : undefined,
+      };
+    });
+
+    const activas = (reqData || [])
+      .map((item: any) => ({
+        ...item,
+        orden: item.orden_id ? mapaOrden[item.orden_id] : undefined,
+      }))
+      .filter((item: any) => !item.orden?.eliminada);
+
+    setItems(activas as RequisicionConOrden[]);
     setLoading(false);
   }, []);
 
@@ -85,65 +117,15 @@ export default function MaterialesManager() {
   // Despachar material a obra
   const handleDespachar = async (item: RequisicionConOrden) => {
     setSavingId(item.id);
-    await supabase
-      .from("requisicion_materiales")
-      .update({
-        estado: "despachado",
-        aprobado_por: usuario?.id,
-        despachado_por: usuario?.id,
-        fecha_despacho: new Date().toISOString(),
-      })
-      .eq("id", item.id);
-
-    // Descontar del inventario de productos si está vinculado
-    if (item.producto_id) {
-      const { data: prod } = await supabase
-        .from("productos")
-        .select("stock")
-        .eq("id", item.producto_id)
-        .single();
-
-      if (prod) {
-        await supabase
-          .from("productos")
-          .update({ stock: Math.max(0, (prod.stock || 0) - item.cantidad_salida) })
-          .eq("id", item.producto_id);
-      }
-    }
-
+    await despacharRequisicion(supabase, item, usuario?.id);
     await cargarMateriales();
     setSavingId(null);
   };
 
-  // Registrar retorno de sobrante
+  // Registrar retorno de sobrante (idempotente y sobre stock fresco)
   const handleRetorno = async (item: RequisicionConOrden, cantRetorno: number) => {
     setSavingId(item.id);
-    const nuevoEstado = cantRetorno >= item.cantidad_salida ? "retornado" : "consumido";
-    await supabase
-      .from("requisicion_materiales")
-      .update({
-        cantidad_retorno: cantRetorno,
-        estado: nuevoEstado,
-        fecha_retorno: new Date().toISOString(),
-      })
-      .eq("id", item.id);
-
-    // Reintegrar sobrante al catálogo de productos
-    if (item.producto_id && cantRetorno > 0) {
-      const { data: prod } = await supabase
-        .from("productos")
-        .select("stock")
-        .eq("id", item.producto_id)
-        .single();
-
-      if (prod) {
-        await supabase
-          .from("productos")
-          .update({ stock: (prod.stock || 0) + cantRetorno })
-          .eq("id", item.producto_id);
-      }
-    }
-
+    await retornarRequisicion(supabase, item, cantRetorno);
     await cargarMateriales();
     setSavingId(null);
   };
