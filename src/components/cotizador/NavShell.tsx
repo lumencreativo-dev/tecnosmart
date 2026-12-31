@@ -20,6 +20,7 @@ import { useUsuario } from "@/hooks/useUsuario";
 import { supabase } from "@/lib/supabase/client";
 
 import { tienePermiso } from "@/lib/permissions";
+import { useActasFirmaEnabled } from "@/lib/features";
 
 // ── Tipos ────────────────────────────────────────────────────────
 export interface PlaceholderInfo {
@@ -39,6 +40,7 @@ export interface SidebarItem {
   badge?: string;
   permiso?: string | string[];
   onlyAdmin?: boolean;
+  featureFlag?: "actasFirma";
   isPlaceholder?: boolean;
   placeholder?: PlaceholderInfo;
 }
@@ -111,7 +113,7 @@ const SIDEBAR_SECTIONS: SidebarSection[] = [
       { href: "/agenda",       icon: Calendar,       label: "Calendario",     keywords: "agenda obras citas", permiso: "proyectos.agenda" },
       { href: "/cuadrillas",   icon: HardHat,        label: "Cuadrillas & Técnicos", permiso: "proyectos.asignar_cuadrillas" },
       { href: "/materiales",   icon: Boxes,          label: "Materiales",     keywords: "requisicion almacen insumos", permiso: "proyectos.materiales" },
-      { href: "/actas",        icon: ClipboardCheck, label: "Actas de Entrega & Firma", permiso: "proyectos.actas" },
+      { href: "/actas",        icon: ClipboardCheck, label: "Actas de Entrega & Firma", permiso: "proyectos.actas", featureFlag: "actasFirma" },
       { href: "/herramientas", icon: Calculator,     label: "Cálculos CCTV & Campo", permiso: ["proyectos.ver_propias", "proyectos.crear_ordenes"] },
     ],
   },
@@ -222,7 +224,7 @@ const SECCIONES_TECNICO: SidebarSection[] = [
     items: [
       { href: "/ordenes",      icon: Wrench,         label: "Mis Misiones", keywords: "ordenes trabajo" },
       { href: "/materiales",   icon: Boxes,          label: "Materiales",   keywords: "requisicion insumos" },
-      { href: "/actas",        icon: ClipboardCheck, label: "Actas de Entrega & Firma" },
+      { href: "/actas",        icon: ClipboardCheck, label: "Actas de Entrega & Firma", featureFlag: "actasFirma" },
       { href: "/agenda",       icon: Calendar,       label: "Calendario",   keywords: "agenda obras" },
       { href: "/herramientas", icon: Calculator,     label: "Cálculos CCTV & Campo" },
       { href: "/cuadrillas",   icon: HardHat,        label: "Mi Cuadrilla" },
@@ -313,6 +315,7 @@ export default function NavShell({ children }: { children: React.ReactNode }) {
 
   // Permisos efectivos del usuario activo
   const permisosUsuario: string[] = usuario?.roles?.permisos || (usuario?.rol_id === "admin" ? ["*"] : []);
+  const actasEnabled = useActasFirmaEnabled();
 
   // Perfil Técnico Operativo / Subdominio tec.
   const esTecnicoAliado = usuario?.rol_id === "tecnico_aliado";
@@ -534,6 +537,7 @@ export default function NavShell({ children }: { children: React.ReactNode }) {
                 const esAdminEfectivo = usuario?.rol_id === "admin" || permisosUsuario.includes("*");
                 const itemsVisibles = section.items.filter((item) => {
                   if (item.onlyAdmin && !esAdminEfectivo) return false;
+                  if (item.featureFlag === "actasFirma" && !actasEnabled) return false;
                   if (!item.permiso) return true;
                   if (Array.isArray(item.permiso)) {
                     return item.permiso.some((p) => tienePermiso(permisosUsuario, p));
@@ -1004,6 +1008,7 @@ export default function NavShell({ children }: { children: React.ReactNode }) {
               const esAdminEfectivo = usuario?.rol_id === "admin" || permisosUsuario.includes("*");
               const itemsVisibles = section.items.filter((item) => {
                 if (item.onlyAdmin && !esAdminEfectivo) return false;
+                if (item.featureFlag === "actasFirma" && !actasEnabled) return false;
                 if (item.permiso) {
                   const ok = Array.isArray(item.permiso)
                     ? item.permiso.some((p) => tienePermiso(permisosUsuario, p))
@@ -1196,18 +1201,20 @@ export default function NavShell({ children }: { children: React.ReactNode }) {
                   </span>
                 </Link>
 
-                {/* 5. Actas */}
-                <Link
-                  href="/actas"
-                  className="flex flex-col items-center justify-center flex-1 h-full min-h-[48px] gap-1 transition-all active:scale-95"
-                >
-                  <div className={`p-1.5 rounded-xl transition-all ${isActive("/actas") ? "bg-[rgba(201,36,43,0.18)]" : ""}`}>
-                    <ClipboardCheck className={`w-5 h-5 transition-colors ${isActive("/actas") ? "text-[#c9242b]" : "text-[#a5a5b2]"}`} />
-                  </div>
-                  <span className={`text-[10px] font-bold tracking-tight transition-colors ${isActive("/actas") ? "text-[#c9242b]" : "text-[#a5a5b2]"}`}>
-                    Actas
-                  </span>
-                </Link>
+                {/* 5. Actas (solo visible si actasEnabled está encendido) */}
+                {actasEnabled && (
+                  <Link
+                    href="/actas"
+                    className="flex flex-col items-center justify-center flex-1 h-full min-h-[48px] gap-1 transition-all active:scale-95"
+                  >
+                    <div className={`p-1.5 rounded-xl transition-all ${isActive("/actas") ? "bg-[rgba(201,36,43,0.18)]" : ""}`}>
+                      <ClipboardCheck className={`w-5 h-5 transition-colors ${isActive("/actas") ? "text-[#c9242b]" : "text-[#a5a5b2]"}`} />
+                    </div>
+                    <span className={`text-[10px] font-bold tracking-tight transition-colors ${isActive("/actas") ? "text-[#c9242b]" : "text-[#a5a5b2]"}`}>
+                      Actas
+                    </span>
+                  </Link>
+                )}
               </div>
             </nav>
           );

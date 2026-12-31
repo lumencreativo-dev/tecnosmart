@@ -43,6 +43,8 @@ interface Evento {
 const ESTADO_LABELS: Record<string, string> = {
   pendiente: "Pendiente",
   programado: "Programado",
+  en_camino: "En camino",
+  en_sitio: "En sitio",
   inspeccion: "En Inspección",
   en_ejecucion: "En Ejecución",
   pausado: "Pausado",
@@ -60,8 +62,11 @@ const MESES = [
 const ESTADO_COLORES: Record<string, string> = {
   pendiente:    "bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-400 border-yellow-200 dark:border-yellow-900",
   programado:   "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 border-blue-200 dark:border-blue-900",
+  en_camino:    "bg-sky-100 dark:bg-sky-900/30 text-sky-700 dark:text-sky-400 border-sky-200 dark:border-sky-900",
+  en_sitio:     "bg-orange-100 dark:bg-orange-900/30 text-orange-700 dark:text-orange-400 border-orange-200 dark:border-orange-900",
   inspeccion:   "bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-400 border-purple-200 dark:border-purple-900",
   en_ejecucion: "bg-orange-100 dark:bg-orange-900/30 text-orange-700 dark:text-orange-400 border-orange-200 dark:border-orange-900",
+  pausado:      "bg-gray-100 dark:bg-gray-800 text-gray-500 border-gray-200 dark:border-gray-700",
   completado:   "bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 border-green-200 dark:border-green-900",
   cancelado:    "bg-gray-100 dark:bg-gray-800 text-gray-500 border-gray-200 dark:border-gray-700",
 };
@@ -525,6 +530,8 @@ export default function CalendarioObras() {
       <div className="flex flex-wrap gap-2">
         {[
           { estado: "programado", label: "Programado" },
+          { estado: "en_camino", label: "En camino" },
+          { estado: "en_sitio", label: "En sitio" },
           { estado: "inspeccion", label: "Inspección" },
           { estado: "en_ejecucion", label: "En Ejecución" },
           { estado: "completado", label: "Completado" },

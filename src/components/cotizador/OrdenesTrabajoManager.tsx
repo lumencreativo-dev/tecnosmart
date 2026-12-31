@@ -22,9 +22,14 @@ import InformeTecnicoWizard from "./InformeTecnicoWizard";
 import CuadrillaPicker from "./CuadrillaPicker";
 import RequisicionMateriales from "./RequisicionMateriales";
 import MisionWizardModal from "./MisionWizardModal";
+import FlujoCampoPanel from "./FlujoCampoPanel";
+import { useActasFirmaEnabled } from "@/lib/features";
 import { formatearRequerimientoParaDetalle } from "@/lib/requerimientos";
 import {
   TipoMision,
+  EstadoMision,
+  ResultadoCierre,
+  FotoCierre,
   ResultadoVisita,
   CobroEstado,
   TIPOS_MISION_CONFIG,
@@ -33,8 +38,12 @@ import {
   getTipoMisionConfig,
   formatNombreCliente,
   formatDireccionCorta,
+  formatEstadoMision,
+  esEstadoEnCampo,
+  esEstadoTerminado,
   esEstadoIncoherenteConFecha,
   puedeVerMision,
+  puedeMarcarEventosCampo,
   registrarEventoOrden,
 } from "@/lib/misiones";
 
@@ -65,7 +74,13 @@ interface OrdenTrabajo {
   telefono_contacto?: string | null;
   ubicacion_url?: string | null;
   tipo_flujo: "con_inspeccion" | "directo";
-  estado: "pendiente" | "programado" | "inspeccion" | "en_ejecucion" | "pausado" | "completado" | "cancelado";
+  estado: EstadoMision;
+  hora_salida?: string | null;
+  hora_llegada?: string | null;
+  resultado_cierre?: ResultadoCierre | null;
+  nota_cierre?: string | null;
+  fotos_cierre?: FotoCierre[] | null;
+  visita_origen_id?: string | null;
   tipo_servicio: string | null;
   descripcion_alcance: string | null;
   requerimiento?: Record<string, unknown> | null;
@@ -116,6 +131,8 @@ type OrigenPrecarga = "cotizacion" | "factura" | "manual";
 const ESTADOS_CONFIG = {
   pendiente:     { label: "Pendiente",     color: "text-yellow-600",    bg: "bg-yellow-100 dark:bg-yellow-900/20",   icon: Clock },
   programado:    { label: "Programado",    color: "text-blue-600",      bg: "bg-blue-100 dark:bg-blue-900/20",       icon: Calendar },
+  en_camino:     { label: "En camino",     color: "text-sky-500",       bg: "bg-sky-100 dark:bg-sky-900/20",         icon: Navigation },
+  en_sitio:      { label: "En sitio",      color: "text-orange-500",    bg: "bg-orange-100 dark:bg-orange-900/20",   icon: MapPin },
   inspeccion:    { label: "En Inspección", color: "text-purple-600",    bg: "bg-purple-100 dark:bg-purple-900/20",   icon: Eye },
   en_ejecucion:  { label: "En Ejecución",  color: "text-orange-600",    bg: "bg-orange-100 dark:bg-orange-900/20",   icon: PlayCircle },
   pausado:       { label: "Pausado",       color: "text-gray-500",      bg: "bg-gray-100 dark:bg-gray-800",          icon: PauseCircle },
@@ -131,7 +148,7 @@ const PRIORIDAD_CONFIG = {
 } as const;
 
 const TIPOS_SERVICIO = ["CCTV", "Redes", "Starlink", "Mantenimiento", "Eléctrico", "Fibra Óptica", "Alarmas", "Control de Acceso", "Otro"];
-const ESTADOS_FLUJO = ["pendiente", "programado", "inspeccion", "en_ejecucion", "pausado", "completado", "cancelado"] as const;
+const ESTADOS_FLUJO = ["pendiente", "programado", "en_camino", "en_sitio", "inspeccion", "en_ejecucion", "pausado", "completado", "cancelado"] as const;
 
 const FORM_VACIO = {
   tipo_mision: "instalacion" as TipoMision,
@@ -179,8 +196,9 @@ export default function OrdenesTrabajoManager() {
   const puedeCrear = tienePermiso(permisosUsuario, "proyectos.crear_ordenes") || esTecnicoAliado || esGerente;
   const puedeAsignar = tienePermiso(permisosUsuario, "proyectos.asignar_cuadrillas");
   const puedeMateriales = tienePermiso(permisosUsuario, "proyectos.materiales");
+  const actasEnabled = useActasFirmaEnabled();
   const puedeVerPropias = tienePermiso(permisosUsuario, "proyectos.ver_propias") || esTecnicoAliado;
-  const puedeInformes = tienePermiso(permisosUsuario, "proyectos.actas");
+  const puedeInformes = actasEnabled && tienePermiso(permisosUsuario, "proyectos.actas");
 
   const [ordenes, setOrdenes] = useState<OrdenTrabajo[]>([]);
   const [papelera, setPapelera] = useState<OrdenTrabajo[]>([]);
@@ -196,13 +214,19 @@ export default function OrdenesTrabajoManager() {
   const [materialesDetalle, setMaterialesDetalle] = useState<
     Array<{
       id: string;
+      producto_id: string | null;
       nombre_producto: string;
       codigo_sku: string | null;
       cantidad_salida: number;
+      cantidad_retorno: number;
+      cantidad_usada: number;
       unidad: string;
       estado: string;
     }>
   >([]);
+  const [instalacionDerivada, setInstalacionDerivada] = useState<{ id: string; numero: string } | null>(null);
+  const [visitaOrigenInfo, setVisitaOrigenInfo] = useState<{ id: string; numero: string } | null>(null);
+  const [abrirCierreInicial, setAbrirCierreInicial] = useState(false);
   const [accesoDenegadoId, setAccesoDenegadoId] = useState(false);
   const [modal, setModal] = useState<Modal>(null);
   const [ordenActual, setOrdenActual] = useState<OrdenTrabajo | null>(null);
@@ -228,9 +252,10 @@ export default function OrdenesTrabajoManager() {
   const [confirmacionEliminarDefinitivo, setConfirmacionEliminarDefinitivo] = useState<OrdenTrabajo | null>(null);
 
   // ── Carga desacoplada de Órdenes y Papelera ────────────────────────────────
-  const cargarOrdenes = useCallback(async () => {
-    if (loadingUsuario) return;
+  const cargarOrdenes = useCallback(async (): Promise<OrdenTrabajo[]> => {
+    if (loadingUsuario) return [];
     setLoading(true);
+    let activasResult: OrdenTrabajo[] = [];
     try {
       // 1. Cargar todas las órdenes
       let q = supabase
@@ -245,7 +270,7 @@ export default function OrdenesTrabajoManager() {
         setOrdenes([]);
         setPapelera([]);
         setLoading(false);
-        return;
+        return [];
       }
 
       const { data, error: qErr } = await q;
@@ -300,6 +325,7 @@ export default function OrdenesTrabajoManager() {
         const activas = ordenesEnriquecidas.filter(o => !o.eliminada);
         const enPapelera = ordenesEnriquecidas.filter(o => o.eliminada);
 
+        activasResult = activas;
         setOrdenes(activas);
         setPapelera(enPapelera);
       }
@@ -308,6 +334,7 @@ export default function OrdenesTrabajoManager() {
     } finally {
       setLoading(false);
     }
+    return activasResult;
   }, [loadingUsuario, usuarioId, puedeVerTodas]);
 
   // ── Cargar Directorio de Clientes, Cotizaciones y Facturas ──────────────────
@@ -723,7 +750,44 @@ export default function OrdenesTrabajoManager() {
     setModal("nueva");
   };
 
-  const abrirDetalle = async (orden: OrdenTrabajo) => {
+  const cargarDatosDetalle = async (orden: OrdenTrabajo) => {
+    const [evRes, matRes, derivRes, origRes] = await Promise.all([
+      supabase
+        .from("orden_eventos")
+        .select("id, orden_id, tipo_evento, descripcion, usuario_nombre, created_at")
+        .eq("orden_id", orden.id)
+        .order("created_at", { ascending: false })
+        .limit(30),
+      supabase
+        .from("requisicion_materiales")
+        .select("id, producto_id, nombre_producto, codigo_sku, cantidad_salida, cantidad_retorno, cantidad_usada, unidad, estado")
+        .eq("orden_id", orden.id)
+        .order("created_at", { ascending: true }),
+      orden.tipo_mision === "visita"
+        ? supabase
+            .from("ordenes_trabajo")
+            .select("id, numero")
+            .eq("visita_origen_id", orden.id)
+            .or("eliminada.is.null,eliminada.eq.false")
+            .limit(1)
+        : Promise.resolve({ data: [] as any[] }),
+      orden.visita_origen_id
+        ? supabase
+            .from("ordenes_trabajo")
+            .select("id, numero")
+            .eq("id", orden.visita_origen_id)
+            .maybeSingle()
+        : Promise.resolve({ data: null as any }),
+    ]);
+
+    setEventosDetalle((evRes.data || []) as OrdenEvento[]);
+    setMaterialesDetalle((matRes.data || []) as any[]);
+    const derivList = (derivRes as any)?.data;
+    setInstalacionDerivada(Array.isArray(derivList) && derivList.length > 0 ? derivList[0] : null);
+    setVisitaOrigenInfo((origRes as any)?.data || null);
+  };
+
+  const abrirDetalle = async (orden: OrdenTrabajo, opts?: { abrirCierre?: boolean }) => {
     if (!puedeVerMision(orden, usuarioId, puedeVerTodas)) {
       setAccesoDenegadoId(true);
       return;
@@ -731,22 +795,31 @@ export default function OrdenesTrabajoManager() {
     setOrdenActual(orden);
     setEventosDetalle([]);
     setMaterialesDetalle([]);
+    setInstalacionDerivada(null);
+    setVisitaOrigenInfo(null);
+    setAbrirCierreInicial(Boolean(opts?.abrirCierre));
     setModal("detalle");
-    const [{ data: evData }, { data: matData }] = await Promise.all([
-      supabase
-        .from("orden_eventos")
-        .select("id, orden_id, tipo_evento, descripcion, usuario_nombre, created_at")
-        .eq("orden_id", orden.id)
-        .order("created_at", { ascending: false })
-        .limit(20),
-      supabase
-        .from("requisicion_materiales")
-        .select("id, nombre_producto, codigo_sku, cantidad_salida, unidad, estado")
-        .eq("orden_id", orden.id)
-        .order("created_at", { ascending: true }),
-    ]);
-    if (evData) setEventosDetalle(evData as OrdenEvento[]);
-    if (matData) setMaterialesDetalle(matData as any[]);
+    await cargarDatosDetalle(orden);
+  };
+
+  const recargarDetalleActual = async () => {
+    const activas = await cargarOrdenes();
+    if (!ordenActual) return;
+    const actualizada = activas.find((o) => o.id === ordenActual.id);
+    if (actualizada) {
+      setOrdenActual(actualizada);
+      await cargarDatosDetalle(actualizada);
+    } else {
+      await cargarDatosDetalle(ordenActual);
+    }
+  };
+
+  const abrirOrdenPorId = async (targetId: string) => {
+    const activas = await cargarOrdenes();
+    const destino = activas.find((o) => o.id === targetId) || ordenes.find((o) => o.id === targetId);
+    if (destino) {
+      await abrirDetalle(destino);
+    }
   };
 
   const abrirEditar = (orden: OrdenTrabajo) => {
@@ -814,9 +887,11 @@ export default function OrdenesTrabajoManager() {
       pendiente: [], programado: [], en_ejecucion: [], completado: [],
     };
     ordenesFiltradas.forEach(o => {
-      const key = o.estado === "inspeccion" ? "en_ejecucion"
-                : o.estado === "pausado"    ? "en_ejecucion"
-                : o.estado === "cancelado"  ? "completado"
+      const key = o.estado === "en_camino"    ? "en_ejecucion"
+                : o.estado === "en_sitio"     ? "en_ejecucion"
+                : o.estado === "inspeccion"   ? "en_ejecucion"
+                : o.estado === "pausado"      ? "en_ejecucion"
+                : o.estado === "cancelado"    ? "completado"
                 : o.estado;
       if (cols[key]) cols[key].push(o);
     });
@@ -825,7 +900,7 @@ export default function OrdenesTrabajoManager() {
 
   // ── Helpers de fecha y atraso ───────────────────────────────────────────────
   const esOrdenAtrasada = (o: OrdenTrabajo) => {
-    if (o.estado === "completado" || o.estado === "cancelado") return false;
+    if (esEstadoTerminado(o.estado)) return false;
     const raw = o.fecha_ejecucion || o.fecha_visita;
     if (!raw) return false;
     const f = new Date(raw);
@@ -893,7 +968,7 @@ export default function OrdenesTrabajoManager() {
             </span>
             <span className={`text-[11px] px-2 py-0.5 rounded-full font-bold ${estadoCfg.bg} ${estadoCfg.color}`}>
               <EstadoIcon className="inline w-3 h-3 mr-1" />
-              {estadoCfg.label}
+              {formatEstadoMision(orden.estado, orden.resultado_cierre)}
             </span>
           </div>
         </div>
@@ -901,7 +976,7 @@ export default function OrdenesTrabajoManager() {
         {incoherente && (
           <div className="flex items-center gap-1.5 text-[10px] font-bold text-amber-400 bg-amber-500/10 border border-amber-500/30 px-2.5 py-1 rounded-lg mb-2">
             <AlertTriangle className="w-3 h-3 shrink-0" />
-            <span>Fecha futura: revisar estado «En Ejecución»</span>
+            <span>Fecha futura: revisar estado «{formatEstadoMision(orden.estado, orden.resultado_cierre)}»</span>
           </div>
         )}
 
@@ -1005,50 +1080,75 @@ export default function OrdenesTrabajoManager() {
 
         {/* Acciones de Flujo de Trabajo en Campo */}
         <div className="flex items-center gap-2 pt-1" onClick={(e) => e.stopPropagation()}>
-          {(orden.estado === "pendiente" || orden.estado === "programado") && (
+          {(orden.estado === "pendiente" || orden.estado === "programado" || orden.estado === "pausado") && (
             <button
               type="button"
-              onClick={() => cambiarEstado(orden, "en_ejecucion")}
+              onClick={() => abrirDetalle(orden)}
               className="flex-1 h-11 bg-[var(--ts-red)] hover:bg-red-700 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition-all"
             >
               <PlayCircle className="w-4 h-4" />
-              <span>Iniciar Misión</span>
+              <span>Abrir misión</span>
             </button>
           )}
 
-          {orden.estado === "en_ejecucion" && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setOrdenActual(orden);
-                  setModal("materiales");
-                }}
-                className="h-11 px-3 bg-[#16161f] hover:bg-[#22222c] border border-[#22222c] text-[#a5a5b2] hover:text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1 active:scale-95 transition-all"
-                title="Materiales de la orden"
-              >
-                <Package className="w-4 h-4 text-[var(--ts-red)]" />
-                <span>Insumos</span>
-              </button>
+          {orden.estado === "en_camino" && (
+            <button
+              type="button"
+              onClick={() => abrirDetalle(orden)}
+              className="flex-1 h-11 bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition-all"
+            >
+              <Navigation className="w-4 h-4" />
+              <span>En camino · Abrir</span>
+            </button>
+          )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setOrdenActual(orden);
-                  setModal("informe");
-                }}
-                className="flex-1 h-11 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition-all"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Acta & Firma</span>
-              </button>
+          {(orden.estado === "en_sitio" || orden.estado === "en_ejecucion" || orden.estado === "inspeccion") && (
+            <>
+              {puedeMateriales && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrdenActual(orden);
+                    setModal("materiales");
+                  }}
+                  className="h-11 px-3 bg-[#16161f] hover:bg-[#22222c] border border-[#22222c] text-[#a5a5b2] hover:text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1 active:scale-95 transition-all"
+                  title="Materiales de la orden"
+                >
+                  <Package className="w-4 h-4 text-[var(--ts-red)]" />
+                  <span>Insumos</span>
+                </button>
+              )}
+
+              {puedeMarcarEventosCampo(orden, usuarioId, puedeVerTodas) ? (
+                <button
+                  type="button"
+                  onClick={() => abrirDetalle(orden, { abrirCierre: true })}
+                  className="flex-1 h-11 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition-all"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Terminar</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => abrirDetalle(orden)}
+                  className="flex-1 h-11 bg-[#16161f] hover:bg-[#22222c] border border-[#22222c] text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 active:scale-95 transition-all"
+                >
+                  <Eye className="w-4 h-4" />
+                  <span>Ver detalle</span>
+                </button>
+              )}
             </>
           )}
 
           {orden.estado === "completado" && (
             <div className="w-full h-9 bg-emerald-950/30 border border-emerald-800/40 rounded-xl flex items-center justify-center gap-1.5 text-xs font-bold text-emerald-400">
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>Misión Completada</span>
+              <span>
+                {orden.resultado_cierre === "completado_con_observaciones"
+                  ? "Completada con obs."
+                  : "Misión Completada"}
+              </span>
             </div>
           )}
         </div>
@@ -1060,14 +1160,15 @@ export default function OrdenesTrabajoManager() {
   const VistaKanban = () => (
     <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
       {(["pendiente", "programado", "en_ejecucion", "completado"] as const).map(col => {
-        const cfg = ESTADOS_CONFIG[col === "en_ejecucion" ? "en_ejecucion" : col === "completado" ? "completado" : col];
+        const cfg = ESTADOS_CONFIG[col];
+        const colLabel = col === "en_ejecucion" ? "En Campo" : cfg.label;
         const items = kanbanColumnas[col] || [];
         return (
           <div key={col} className="flex flex-col gap-2">
             <div className="flex items-center justify-between px-1">
               <div className="flex items-center gap-2">
                 <cfg.icon className={`w-4 h-4 ${cfg.color}`} />
-                <span className="text-xs font-bold ts-text">{cfg.label}</span>
+                <span className="text-xs font-bold ts-text">{colLabel}</span>
                 <span className="text-xs ts-text-muted bg-[var(--ts-surface-2)] px-1.5 py-0.5 rounded-full">
                   {items.length}
                 </span>
@@ -1145,7 +1246,7 @@ export default function OrdenesTrabajoManager() {
                 </td>
                 <td className="py-2.5 px-3">
                   <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${estadoCfg.bg} ${estadoCfg.color}`}>
-                    {estadoCfg.label}
+                    {formatEstadoMision(o.estado, o.resultado_cierre)}
                   </span>
                 </td>
                 <td className="py-2.5 px-3">
@@ -1299,51 +1400,84 @@ export default function OrdenesTrabajoManager() {
     </div>
   );
 
-  // ── Render: Modal Detalle ───────────────────────────────────────────────────
+  // ── Render: Modal Detalle (Móvil primero) ───────────────────────────────────
   const renderModalDetalle = () => {
     if (!ordenActual) return null;
-    const estadoCfg = ESTADOS_CONFIG[ordenActual.estado];
+    const estadoCfg = ESTADOS_CONFIG[ordenActual.estado] || ESTADOS_CONFIG.pendiente;
     const tipoCfg = getTipoMisionConfig(ordenActual.tipo_mision);
     const incoherente = esEstadoIncoherenteConFecha(
       ordenActual.estado,
       ordenActual.fecha_ejecucion,
       ordenActual.fecha_visita
     );
+    const puedeMarcarEventos = puedeMarcarEventosCampo(ordenActual, usuarioId, puedeVerTodas);
 
     return (
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+        className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 backdrop-blur-sm sm:p-4"
         onClick={(e) => {
-          if (e.target === e.currentTarget) setModal(null);
+          if (e.target === e.currentTarget) {
+            setAbrirCierreInicial(false);
+            setModal(null);
+          }
         }}
       >
-        <div className="ts-surface rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto shadow-2xl border ts-border">
-          <div className="flex items-start justify-between p-6 border-b ts-border">
-            <div>
+        <div className="ts-surface w-full h-[100dvh] sm:h-auto sm:max-h-[92vh] sm:max-w-2xl sm:rounded-2xl flex flex-col shadow-2xl border-0 sm:border ts-border overflow-hidden">
+          <div className="flex items-start justify-between p-4 sm:p-6 border-b ts-border shrink-0">
+            <div className="min-w-0">
               <div className="flex items-center gap-2 mb-1 flex-wrap">
                 <span className="font-mono text-sm ts-text-muted">{ordenActual.numero}</span>
                 <span className={`text-xs px-2 py-0.5 rounded-full font-bold border ${tipoCfg.badgeClass}`}>
                   {tipoCfg.emoji} {tipoCfg.label}
                 </span>
                 <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${estadoCfg.bg} ${estadoCfg.color}`}>
-                  {estadoCfg.label}
+                  {formatEstadoMision(ordenActual.estado, ordenActual.resultado_cierre)}
                 </span>
+                {visitaOrigenInfo && (
+                  <button
+                    type="button"
+                    onClick={() => void abrirOrdenPorId(visitaOrigenInfo.id)}
+                    className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-400 border border-purple-500/30 hover:underline"
+                  >
+                    Originada de visita {visitaOrigenInfo.numero}
+                  </button>
+                )}
               </div>
-              <h2 className="text-lg font-black ts-text">{ordenActual.tipo_servicio || "Misión"}</h2>
+              <h2 className="text-lg font-black ts-text break-words">{ordenActual.tipo_servicio || "Misión"}</h2>
               {ordenActual.cliente?.nombre && (
-                <p className="text-sm ts-text-muted">{ordenActual.cliente.nombre}</p>
+                <p className="text-sm ts-text-muted break-words">{ordenActual.cliente.nombre}</p>
               )}
             </div>
-            <button onClick={() => setModal(null)} className="p-2 rounded-lg hover:bg-[var(--ts-surface-2)] ts-text-muted">
+            <button
+              type="button"
+              onClick={() => {
+                setAbrirCierreInicial(false);
+                setModal(null);
+              }}
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-[var(--ts-surface-2)] ts-text-muted shrink-0"
+              title="Cerrar"
+            >
               <X className="w-5 h-5" />
             </button>
           </div>
 
-          <div className="p-6 space-y-4">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
+            {/* Flujo de campo: Salimos → Llegamos → Terminamos */}
+            <FlujoCampoPanel
+              orden={ordenActual}
+              usuario={usuario}
+              puedeMarcarEventos={puedeMarcarEventos}
+              puedeVerTodas={puedeVerTodas}
+              instalacionDerivada={instalacionDerivada}
+              abrirCierreInicial={abrirCierreInicial}
+              onUpdated={recargarDetalleActual}
+              onAbrirOrden={abrirOrdenPorId}
+            />
+
             {incoherente && (
               <div className="flex items-center gap-2 text-xs font-bold text-amber-400 bg-amber-500/10 border border-amber-500/30 p-3 rounded-xl">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>Esta misión tiene fecha programada futura pero figura «En Ejecución». Revisa el estado o la fecha.</span>
+                <span>Esta misión tiene fecha programada futura pero figura «{formatEstadoMision(ordenActual.estado, ordenActual.resultado_cierre)}». Revisa el estado o la fecha.</span>
               </div>
             )}
 
@@ -1453,13 +1587,18 @@ export default function OrdenesTrabajoManager() {
               ) : (
                 <div className="space-y-1.5 max-h-40 overflow-y-auto">
                   {materialesDetalle.map((m) => (
-                    <div key={m.id} className="text-xs flex items-center justify-between gap-2 p-2.5 rounded-lg bg-[var(--ts-surface-2)] border ts-border">
+                    <div key={m.id} className="text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 p-2.5 rounded-lg bg-[var(--ts-surface-2)] border ts-border">
                       <div className="min-w-0">
-                        <span className="font-bold ts-text">{m.nombre_producto}</span>
+                        <span className="font-bold ts-text break-words">{m.nombre_producto}</span>
                         {m.codigo_sku && (
                           <span className="ml-1.5 text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--ts-surface)] ts-text-muted">
                             {m.codigo_sku}
                           </span>
+                        )}
+                        {(m.estado === "consumido" || m.estado === "retornado") && (
+                          <p className="text-[11px] ts-text-muted mt-0.5">
+                            Usado: <strong className="text-orange-500">{m.cantidad_usada}</strong> · Retorno: <strong className="text-emerald-500">{m.cantidad_retorno}</strong>
+                          </p>
                         )}
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
@@ -1497,54 +1636,51 @@ export default function OrdenesTrabajoManager() {
             )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 p-6 border-t ts-border">
+          <div className="flex flex-wrap items-center justify-between gap-2 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:p-5 border-t ts-border bg-[var(--ts-surface)] shrink-0">
             <div className="flex flex-wrap gap-2">
               {puedeCrear && (
                 <button
+                  type="button"
                   onClick={() => { setModal(null); setTimeout(() => abrirEditar(ordenActual), 100); }}
-                  className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg border ts-border hover:bg-[var(--ts-surface-2)] ts-text transition-colors"
+                  className="min-h-[44px] flex items-center gap-1.5 text-xs px-3.5 py-2 rounded-xl border ts-border hover:bg-[var(--ts-surface-2)] ts-text font-bold transition-colors"
                 >
                   <Edit3 className="w-3.5 h-3.5" /> Editar
                 </button>
               )}
               {puedeAsignar && (
                 <button
+                  type="button"
                   onClick={() => setModal("cuadrilla")}
-                  className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg border ts-border hover:bg-[var(--ts-surface-2)] ts-text transition-colors"
+                  className="min-h-[44px] flex items-center gap-1.5 text-xs px-3.5 py-2 rounded-xl border ts-border hover:bg-[var(--ts-surface-2)] ts-text font-bold transition-colors"
                 >
                   <HardHat className="w-3.5 h-3.5" /> Cuadrilla
                 </button>
               )}
               {puedeMateriales && (
                 <button
+                  type="button"
                   onClick={() => setModal("materiales")}
-                  className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg border ts-border hover:bg-[var(--ts-surface-2)] ts-text transition-colors"
+                  className="min-h-[44px] flex items-center gap-1.5 text-xs px-3.5 py-2 rounded-xl border ts-border hover:bg-[var(--ts-surface-2)] ts-text font-bold transition-colors"
                 >
                   <Package className="w-3.5 h-3.5" /> Materiales
                 </button>
               )}
               {puedeInformes && (
                 <button
+                  type="button"
                   onClick={() => setModal("informe")}
-                  className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg bg-purple-600 text-white hover:bg-purple-700 transition-colors"
+                  className="min-h-[44px] flex items-center gap-1.5 text-xs px-3.5 py-2 rounded-xl bg-purple-600 text-white hover:bg-purple-700 font-bold transition-colors"
                 >
                   <FileText className="w-3.5 h-3.5" /> Informe
-                </button>
-              )}
-              {puedeCrear && ordenActual.estado !== "completado" && ordenActual.estado !== "cancelado" && (
-                <button
-                  onClick={() => cambiarEstado(ordenActual, "completado")}
-                  className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg bg-green-600 text-white hover:bg-green-700 transition-colors"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" /> Marcar Completado
                 </button>
               )}
             </div>
 
             {esAdmin && (
               <button
+                type="button"
                 onClick={() => setConfirmacionMoverPapelera(ordenActual)}
-                className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 dark:bg-red-950/30 dark:hover:bg-red-900/40 border border-red-200 dark:border-red-900/40 font-bold transition-colors"
+                className="min-h-[44px] flex items-center gap-1.5 text-xs px-3.5 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 dark:bg-red-950/30 dark:hover:bg-red-900/40 border border-red-200 dark:border-red-900/40 font-bold transition-colors"
               >
                 <Trash2 className="w-3.5 h-3.5" /> Mover a Papelera
               </button>
@@ -2175,7 +2311,7 @@ export default function OrdenesTrabajoManager() {
           {[
             { label: "Pendientes", count: ordenes.filter(o => o.estado === "pendiente").length, color: "text-yellow-500" },
             { label: "Programadas", count: ordenes.filter(o => o.estado === "programado").length, color: "text-blue-500" },
-            { label: "En Ejecución", count: ordenes.filter(o => o.estado === "en_ejecucion" || o.estado === "inspeccion").length, color: "text-orange-500" },
+            { label: "En Campo", count: ordenes.filter(o => esEstadoEnCampo(o.estado)).length, color: "text-orange-500" },
             { label: "Atrasadas", count: ordenes.filter(o => esOrdenAtrasada(o)).length, color: "text-red-500" },
           ].map(stat => (
             <div key={stat.label} className="ts-surface rounded-xl p-3 border ts-border">
@@ -2229,25 +2365,25 @@ export default function OrdenesTrabajoManager() {
       )}
       {modal === "editar" && renderModalFormulario()}
       {modal === "detalle" && ordenActual && renderModalDetalle()}
-      {modal === "informe" && ordenActual && (
+      {actasEnabled && modal === "informe" && ordenActual && (
         <InformeTecnicoWizard
           orden={ordenActual as any}
-          onClose={() => { setModal(null); cargarOrdenes(); }}
+          onClose={() => { setModal(null); void cargarOrdenes(); }}
           onBack={() => setModal("detalle")}
         />
       )}
       {modal === "cuadrilla" && ordenActual && (
         <CuadrillaPicker
           orden={ordenActual as any}
-          onClose={() => { setModal(null); cargarOrdenes(); }}
+          onClose={() => { setModal("detalle"); void recargarDetalleActual(); }}
           onBack={() => setModal("detalle")}
         />
       )}
       {modal === "materiales" && ordenActual && (
         <RequisicionMateriales
           orden={ordenActual as any}
-          onClose={() => { setModal(null); }}
-          onBack={() => setModal("detalle")}
+          onClose={() => { setModal("detalle"); void recargarDetalleActual(); }}
+          onBack={() => { setModal("detalle"); void recargarDetalleActual(); }}
         />
       )}
 

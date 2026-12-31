@@ -2,6 +2,7 @@
 import { Metadata } from "next";
 import ProtectedView from "@/components/cotizador/ProtectedView";
 import ActasManager from "@/components/cotizador/ActasManager";
+import ActasFeatureGate from "@/components/cotizador/ActasFeatureGate";
 
 export const metadata: Metadata = {
   title: "Actas de Entrega | TecnoSmart VZL",
@@ -13,7 +14,9 @@ export default function ActasPage() {
       permiso="proyectos.actas"
       modulo="Actas de Entrega"
     >
-      <ActasManager />
+      <ActasFeatureGate>
+        <ActasManager />
+      </ActasFeatureGate>
     </ProtectedView>
   );
 }

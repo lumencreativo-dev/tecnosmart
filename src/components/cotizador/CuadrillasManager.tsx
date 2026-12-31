@@ -19,6 +19,7 @@ import {
   getTipoMisionConfig,
   formatNombreCliente,
   formatDireccionCorta,
+  formatEstadoMision,
   RESULTADO_VISITA_LABELS,
   ResultadoVisita,
   TipoMision,
@@ -406,6 +407,13 @@ export default function CuadrillasManager() {
                               "bg-blue-100 text-blue-600 dark:bg-blue-900/30"
                             }`}>
                               {obra.prioridad || "normal"}
+                            </span>
+                            <span className={`text-[9px] font-black px-2 py-0.5 rounded-full ${
+                              obra.estado === "en_camino" ? "bg-sky-500/15 text-sky-400"
+                              : obra.estado === "en_sitio" ? "bg-orange-500/15 text-orange-400"
+                              : "bg-[var(--ts-surface-2)] ts-text-muted"
+                            }`}>
+                              {formatEstadoMision(obra.estado)}
                             </span>
                           </div>
                           {obra.tipo_mision === "visita" && obra.resultado_visita && (

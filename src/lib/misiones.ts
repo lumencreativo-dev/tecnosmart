@@ -4,6 +4,25 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export type TipoMision = "visita" | "instalacion" | "soporte" | "entrega";
+export type EstadoMision =
+  | "pendiente"
+  | "programado"
+  | "en_camino"
+  | "en_sitio"
+  | "inspeccion"
+  | "en_ejecucion"
+  | "pausado"
+  | "completado"
+  | "cancelado";
+export type ResultadoCierre =
+  | "completado"
+  | "completado_con_observaciones"
+  | "no_completado";
+export interface FotoCierre {
+  url: string;
+  tomada_en: string;
+  subida_por?: string;
+}
 export type ResultadoVisita =
   | "cotizacion_enviada"
   | "aprobada"
@@ -11,6 +30,43 @@ export type ResultadoVisita =
   | "no_interesado"
   | "reprogramada";
 export type CobroEstado = "no_aplica" | "cobrado" | "falta_cobrar";
+
+export const ESTADO_MISION_LABELS: Record<EstadoMision, string> = {
+  pendiente: "Pendiente",
+  programado: "Programado",
+  en_camino: "En camino",
+  en_sitio: "En sitio",
+  inspeccion: "En Inspección",
+  en_ejecucion: "En Ejecución",
+  pausado: "Pausado",
+  completado: "Completado",
+  cancelado: "Cancelado",
+};
+
+export const RESULTADO_CIERRE_LABELS: Record<ResultadoCierre, string> = {
+  completado: "Completado",
+  completado_con_observaciones: "Completado con observaciones",
+  no_completado: "No se pudo completar",
+};
+
+export function formatEstadoMision(
+  estado?: string | null,
+  resultadoCierre?: string | null
+): string {
+  if (estado === "pausado" && resultadoCierre === "no_completado") {
+    return "No completada";
+  }
+  if (!estado) return "Pendiente";
+  return ESTADO_MISION_LABELS[estado as EstadoMision] || estado;
+}
+
+export function esEstadoEnCampo(estado?: string | null): boolean {
+  return ["en_camino", "en_sitio", "en_ejecucion", "inspeccion"].includes(estado || "");
+}
+
+export function esEstadoTerminado(estado?: string | null): boolean {
+  return estado === "completado" || estado === "cancelado";
+}
 
 export const TIPOS_MISION_CONFIG: Record<
   TipoMision,
@@ -100,7 +156,7 @@ export function formatDireccionCorta(
   return { texto: dir.trim(), esCoordenada: false };
 }
 
-/** Detecta incoherencia si una misión está "en_ejecucion" pero su fecha programada es futura. */
+/** Detecta incoherencia si una misión está en campo pero su fecha programada es futura. */
 export function esFechaFutura(raw?: string | null): boolean {
   if (!raw) return false;
   const f = new Date(raw);
@@ -115,8 +171,21 @@ export function esEstadoIncoherenteConFecha(
   fechaEjecucion?: string | null,
   fechaVisita?: string | null
 ): boolean {
-  if (estado !== "en_ejecucion") return false;
+  if (estado !== "en_ejecucion" && estado !== "en_camino" && estado !== "en_sitio") return false;
   return esFechaFutura(fechaEjecucion || fechaVisita);
+}
+
+/** Regla de eventos de campo: solo líder, ayudantes asignados o coordinación pueden marcar Salimos/Llegamos/Terminamos. */
+export function puedeMarcarEventosCampo(
+  orden: { tecnico_lider_id?: string | null; ayudantes?: string[] | null },
+  usuarioId?: string | null,
+  esCoordinacion?: boolean
+): boolean {
+  if (esCoordinacion) return true;
+  if (!usuarioId) return false;
+  if (orden.tecnico_lider_id === usuarioId) return true;
+  if (Array.isArray(orden.ayudantes) && orden.ayudantes.includes(usuarioId)) return true;
+  return false;
 }
 
 /** Regla única de visibilidad: campo solo ve donde es líder o ayudante; coordinación/gerencia/tienda ven todas. */

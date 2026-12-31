@@ -13,23 +13,19 @@ import {
 import { supabase } from "@/lib/supabase/client";
 import { formatUSD, formatFecha, parseLocalDate } from "@/lib/utils";
 
-const ESTADO_OT_LABELS: Record<string, string> = {
-  pendiente: "Pendiente",
-  programado: "Programado",
-  inspeccion: "En Inspección",
-  en_ejecucion: "En Ejecución",
-  pausado: "Pausado",
-  completado: "Completado",
-  cancelado: "Cancelado",
-};
-
-const formatEstadoOT = (est?: string | null) => {
-  if (!est) return "Pendiente";
-  return ESTADO_OT_LABELS[est] || est;
-};
 import { useUsuario } from "@/hooks/useUsuario";
 import { tienePermiso } from "@/lib/permissions";
-import { puedeVerMision, getTipoMisionConfig, formatDireccionCorta, formatNombreCliente } from "@/lib/misiones";
+import { useActasFirmaEnabled } from "@/lib/features";
+import {
+  puedeVerMision,
+  getTipoMisionConfig,
+  formatDireccionCorta,
+  formatNombreCliente,
+  formatEstadoMision,
+} from "@/lib/misiones";
+
+const formatEstadoOT = (est?: string | null, resultadoCierre?: string | null) =>
+  formatEstadoMision(est, resultadoCierre);
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer
 } from "recharts";
@@ -202,6 +198,7 @@ function OnboardingChecklistCard({
 
 export default function DashboardManager() {
   const { usuario } = useUsuario();
+  const actasEnabled = useActasFirmaEnabled();
   const permisosUsuario: string[] = usuario?.roles?.permisos || (usuario?.rol_id === "admin" ? ["*"] : []);
 
   const rolId = usuario?.rol_id || "admin";
@@ -757,9 +754,24 @@ export default function DashboardManager() {
     return result;
   }, [cotizaciones, facturas]);
 
-  // ── FILTRO DE ÓRDENES TÉCNICAS ASIGNADAS AL USUARIO ACTIVO ──
+  // ── FILTRO DE ÓRDENES TÉCNICAS ACTIVAS ASIGNADAS AL USUARIO ACTIVO ──
   const ordenesUsuarioTecnico = useMemo(() => {
-    return ordenesTrabajo.filter(ot => puedeVerMision(ot, usuario?.id, puedeVerTodasMisiones));
+    return ordenesTrabajo.filter(
+      ot =>
+        !ot.eliminada &&
+        ot.estado !== "completado" &&
+        ot.estado !== "cancelado" &&
+        puedeVerMision(ot, usuario?.id, puedeVerTodasMisiones)
+    );
+  }, [ordenesTrabajo, usuario?.id, puedeVerTodasMisiones]);
+
+  const misionesCompletadasTecnico = useMemo(() => {
+    return ordenesTrabajo.filter(
+      ot =>
+        !ot.eliminada &&
+        ot.estado === "completado" &&
+        puedeVerMision(ot, usuario?.id, puedeVerTodasMisiones)
+    ).length;
   }, [ordenesTrabajo, usuario?.id, puedeVerTodasMisiones]);
 
   // ── FILTRO DE PROYECTOS PROPIOS DEL TÉCNICO ALIADO ──
@@ -815,7 +827,9 @@ export default function DashboardManager() {
               {esTecnicoAliado
                 ? "Portal Técnico Aliado VIP B2B: Catálogo mayorista (-15%), calculadoras CCTV y control de obras."
                 : esTecnico
-                ? "Centro de Operaciones de Campo: Misiones asignadas, Actas de Entrega y solicitud de materiales."
+                ? actasEnabled
+                  ? "Centro de Operaciones de Campo: Misiones asignadas, Actas de Entrega y solicitud de materiales."
+                  : "Centro de Operaciones de Campo: Misiones asignadas, seguimiento en sitio y solicitud de materiales."
                 : esVendedor
                 ? "Panel Comercial de Ventas: Embudo de cotizaciones, seguimientos activos y catálogo para cotizar."
                 : esAdminFinanzas
@@ -971,8 +985,14 @@ export default function DashboardManager() {
                               </div>
                               <div className="flex items-center gap-2 shrink-0 text-[11px]">
                                 <span className="font-semibold text-amber-400">{horaTxt}</span>
-                                <span className="px-2 py-0.5 rounded-full bg-white/5 text-[var(--ts-text-muted)] font-bold">
-                                  {formatEstadoOT(ot.estado)}
+                                <span className={`px-2 py-0.5 rounded-full font-bold ${
+                                  ot.estado === "en_camino"
+                                    ? "bg-sky-500/15 text-sky-400"
+                                    : ot.estado === "en_sitio"
+                                    ? "bg-orange-500/15 text-orange-400"
+                                    : "bg-white/5 text-[var(--ts-text-muted)]"
+                                }`}>
+                                  {formatEstadoOT(ot.estado, ot.resultado_cierre)}
                                 </span>
                               </div>
                             </Link>
@@ -2008,13 +2028,17 @@ export default function DashboardManager() {
                 actionLabel: "Pedir Materiales",
                 actionHref: "/materiales",
               },
-              {
-                id: "acta_entrega",
-                label: "Levantar Acta de Entrega con Firma Digital",
-                desc: "Haz firmar al cliente en tu teléfono o tablet al finalizar la instalación para dar cierre formal.",
-                actionLabel: "+ Nueva Acta",
-                actionHref: "/actas",
-              },
+              ...(actasEnabled
+                ? [
+                    {
+                      id: "acta_entrega",
+                      label: "Levantar Acta de Entrega con Firma Digital",
+                      desc: "Haz firmar al cliente en tu teléfono o tablet al finalizar la instalación para dar cierre formal.",
+                      actionLabel: "+ Nueva Acta",
+                      actionHref: "/actas",
+                    },
+                  ]
+                : []),
             ]}
           />
 
@@ -2026,9 +2050,9 @@ export default function DashboardManager() {
                 <Wrench className="w-6 h-6" />
               </div>
               <div>
-                <p className="text-[10px] font-bold ts-text-muted uppercase tracking-wider">Misiones Asignadas</p>
+                <p className="text-[10px] font-bold ts-text-muted uppercase tracking-wider">Misiones Activas</p>
                 <p className="text-2xl font-black ts-text">{ordenesUsuarioTecnico.length}</p>
-                <p className="text-xs text-amber-500 font-bold mt-0.5">Órdenes de Trabajo</p>
+                <p className="text-xs text-amber-500 font-bold mt-0.5">En curso / por iniciar</p>
               </div>
             </div>
 
@@ -2043,18 +2067,33 @@ export default function DashboardManager() {
               </div>
             </div>
 
-            <div className="ts-surface ts-radius p-5 border ts-border flex items-center gap-4">
-              <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0">
-                <FileCheck className="w-6 h-6" />
+            {actasEnabled ? (
+              <div className="ts-surface ts-radius p-5 border ts-border flex items-center gap-4">
+                <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0">
+                  <FileCheck className="w-6 h-6" />
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold ts-text-muted uppercase tracking-wider">Actas de Entrega</p>
+                  <Link href="/actas" className="text-2xl font-black ts-text hover:text-[var(--ts-red)] transition-colors">
+                    Cerrar Obra
+                  </Link>
+                  <p className="text-xs text-emerald-500 font-bold mt-0.5">Con Firma de Cliente</p>
+                </div>
               </div>
-              <div>
-                <p className="text-[10px] font-bold ts-text-muted uppercase tracking-wider">Actas de Entrega</p>
-                <Link href="/actas" className="text-2xl font-black ts-text hover:text-[var(--ts-red)] transition-colors">
-                  Cerrar Obra
-                </Link>
-                <p className="text-xs text-emerald-500 font-bold mt-0.5">Con Firma de Cliente</p>
+            ) : (
+              <div className="ts-surface ts-radius p-5 border ts-border flex items-center gap-4">
+                <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0">
+                  <CheckCircle className="w-6 h-6" />
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold ts-text-muted uppercase tracking-wider">Completadas</p>
+                  <Link href="/ordenes" className="text-2xl font-black ts-text hover:text-[var(--ts-red)] transition-colors">
+                    {misionesCompletadasTecnico}
+                  </Link>
+                  <p className="text-xs text-emerald-500 font-bold mt-0.5">Misiones cerradas</p>
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="ts-surface ts-radius p-5 border ts-border flex items-center gap-4">
               <div className="w-12 h-12 rounded-2xl bg-purple-500/10 text-purple-500 flex items-center justify-center shrink-0">
@@ -2110,14 +2149,18 @@ export default function DashboardManager() {
                           <div>
                             <div className="flex items-center gap-2 mb-1">
                               <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-amber-500/15 text-amber-500 border border-amber-500/20">
-                                {ot.numero_orden || "OT-CAMPO"}
+                                {ot.numero || ot.numero_orden || "Misión"}
                               </span>
-                              <span className="text-xs font-bold text-[var(--ts-text-muted)]">
-                                {formatEstadoOT(ot.estado)}
+                              <span className={`text-xs font-bold ${
+                                ot.estado === "en_camino" ? "text-sky-400"
+                                : ot.estado === "en_sitio" ? "text-orange-400"
+                                : "text-[var(--ts-text-muted)]"
+                              }`}>
+                                {formatEstadoOT(ot.estado, ot.resultado_cierre)}
                               </span>
                             </div>
                             <h3 className="text-sm font-bold ts-text">
-                              {ot.titulo || "Instalación de Sistema de Seguridad"}
+                              {ot.tipo_servicio || ot.titulo || "Misión en campo"}
                             </h3>
                             <p className="text-xs text-[var(--ts-text-muted)] mt-0.5">
                               Cliente: <strong className="ts-text">{ot.cliente_obj?.empresa || ot.cliente_obj?.contacto || "Cliente"}</strong>
@@ -2155,13 +2198,23 @@ export default function DashboardManager() {
                             </a>
                           )}
 
-                          <Link
-                            href={`/actas?ot=${ot.id}`}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--ts-red)] text-white hover:brightness-110 text-xs font-bold transition-all ml-auto shadow-xs"
-                          >
-                            <FileCheck className="w-3.5 h-3.5" />
-                            <span>Generar Acta con Firma</span>
-                          </Link>
+                          {actasEnabled ? (
+                            <Link
+                              href={`/actas?ot=${ot.id}`}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--ts-red)] text-white hover:brightness-110 text-xs font-bold transition-all ml-auto shadow-xs"
+                            >
+                              <FileCheck className="w-3.5 h-3.5" />
+                              <span>Generar Acta con Firma</span>
+                            </Link>
+                          ) : (
+                            <Link
+                              href={`/ordenes?id=${ot.id}`}
+                              className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl bg-[var(--ts-red)] text-white hover:brightness-110 text-xs font-bold transition-all ml-auto shadow-xs"
+                            >
+                              <ArrowRight className="w-3.5 h-3.5" />
+                              <span>Abrir Misión</span>
+                            </Link>
+                          )}
                         </div>
                       </div>
                     );
@@ -2177,21 +2230,39 @@ export default function DashboardManager() {
               <div className="ts-surface ts-radius p-5 border ts-border space-y-3">
                 <h2 className="text-xs font-black uppercase tracking-wider ts-text mb-2">Atajos de Campo Rápidos</h2>
 
-                <Link
-                  href="/actas"
-                  className="flex items-center justify-between p-3 rounded-xl bg-[var(--ts-surface-2)] border border-[var(--ts-border)] hover:border-[var(--ts-red)] transition-all group"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-8 h-8 rounded-lg bg-emerald-500/15 text-emerald-500 flex items-center justify-center">
-                      <FileCheck className="w-4 h-4" />
+                {actasEnabled ? (
+                  <Link
+                    href="/actas"
+                    className="flex items-center justify-between p-3 rounded-xl bg-[var(--ts-surface-2)] border border-[var(--ts-border)] hover:border-[var(--ts-red)] transition-all group"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="w-8 h-8 rounded-lg bg-emerald-500/15 text-emerald-500 flex items-center justify-center">
+                        <FileCheck className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-xs font-bold ts-text group-hover:text-[var(--ts-red)] transition-colors">Acta de Entrega Digital</p>
+                        <p className="text-[10px] ts-text-muted">Firma en pantalla</p>
+                      </div>
                     </div>
-                    <div>
-                      <p className="text-xs font-bold ts-text group-hover:text-[var(--ts-red)] transition-colors">Acta de Entrega Digital</p>
-                      <p className="text-[10px] ts-text-muted">Firma en pantalla</p>
+                    <ChevronRight className="w-4 h-4 text-[var(--ts-text-muted)]" />
+                  </Link>
+                ) : (
+                  <Link
+                    href="/ordenes"
+                    className="flex items-center justify-between p-3 rounded-xl bg-[var(--ts-surface-2)] border border-[var(--ts-border)] hover:border-[var(--ts-red)] transition-all group"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="w-8 h-8 rounded-lg bg-emerald-500/15 text-emerald-500 flex items-center justify-center">
+                        <Wrench className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-xs font-bold ts-text group-hover:text-[var(--ts-red)] transition-colors">Mis Misiones en Campo</p>
+                        <p className="text-[10px] ts-text-muted">Salimos, Llegamos, Terminamos</p>
+                      </div>
                     </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[var(--ts-text-muted)]" />
-                </Link>
+                    <ChevronRight className="w-4 h-4 text-[var(--ts-text-muted)]" />
+                  </Link>
+                )}
 
                 <Link
                   href="/materiales"

@@ -16,6 +16,7 @@ import {
 
 import { useUsuario } from "@/hooks/useUsuario";
 import { tienePermiso } from "@/lib/permissions";
+import { useActasFirmaEnabled } from "@/lib/features";
 import ProtectedView from "@/components/cotizador/ProtectedView";
 
 // ── Catálogo de Todos los Módulos Reestructurados ──────────────
@@ -112,7 +113,7 @@ const ROLES_JERARQUIA = [
   { nivel: "L2", nombre: "Gerente Operativo", badge: "Operaciones", color: "bg-amber-500/10 text-amber-600 border-amber-500/20", desc: "Gestión de obras, cotizaciones, aprobación de materiales e inventario." },
   { nivel: "L3", nombre: "Administración & Finanzas", badge: "SENIAT & Caja", color: "bg-blue-500/10 text-blue-600 border-blue-500/20", desc: "Facturación fiscal, cobranzas, cuentas por cobrar y conciliación." },
   { nivel: "L4", nombre: "Asesor Comercial / Ventas", badge: "Comercial", color: "bg-emerald-500/10 text-emerald-600 border-emerald-500/20", desc: "Cotizaciones, CRM y clientes (costos de adquisición ocultos)." },
-  { nivel: "L5", nombre: "Técnico Líder / Cuadrilla", badge: "Campo", color: "bg-purple-500/10 text-purple-600 border-purple-500/20", desc: "Recepción de órdenes de trabajo, check-in, materiales y actas con firma." },
+  { nivel: "L5", nombre: "Técnico Líder / Cuadrilla", badge: "Campo", color: "bg-purple-500/10 text-purple-600 border-purple-500/20", desc: "Recepción de misiones, seguimiento en campo, materiales y cierre con fotos." },
   { nivel: "L6", nombre: "Técnico Aliado B2B", badge: "Aliado Mayorista", color: "bg-cyan-500/10 text-cyan-600 border-cyan-500/20", desc: "Instalador independiente aliado. Acceso a tec.somostecnosmart.com con precios técnicos, cálculos CCTV y comisiones de referidos." },
 ];
 
@@ -130,6 +131,7 @@ export default function MenuPage() {
   // Permisos efectivos
   const permisosUsuario: string[] = usuario?.roles?.permisos || (usuario?.rol_id === "admin" ? ["*"] : []);
   const esAdmin = usuario?.rol_id === "admin" || permisosUsuario.includes("*");
+  const actasEnabled = useActasFirmaEnabled();
 
   // Estado de Configuración Exhaustiva del Sistema (Persistido)
   const [config, setConfig] = useState({
@@ -162,7 +164,8 @@ export default function MenuPage() {
     tarifaViaticoLocalUSD: 0,
     tarifaViaticoForaneoUSD: 0,
     porcentajeComisionCuadrilla: 0,
-    requiereFirmaActaObligatoria: true,
+    requiereFirmaActaObligatoria: false,
+    habilitarActasFirma: false,
     horarioAtencion: "Lunes a Viernes en horario de oficina",
 
     // 5. Programa Técnicos Aliados (B2B)
@@ -798,6 +801,7 @@ export default function MenuPage() {
                 if (seccion.permiso && !tienePermiso(permisosUsuario, seccion.permiso)) return null;
 
                 const itemsFiltrados = seccion.items.filter(it => {
+                  if (it.href === "/actas" && !actasEnabled) return false;
                   if (!searchModulos) return true;
                   const term = searchModulos.toLowerCase();
                   return it.label.toLowerCase().includes(term) || it.desc.toLowerCase().includes(term);
